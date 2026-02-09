@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sistema de Transcrição - Painel</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+    <div class="app-container">
+        <!-- Navbar -->
+        <nav class="navbar">
+            <div class="navbar-brand">
+                <span class="navbar-brand-icon">🎙️</span>
+                <span>Transcritor Pericial</span>
+            </div>
+            <div class="navbar-actions">
+                <button class="btn btn-ghost" id="systemInfoBtn" title="Informações do Sistema">ℹ️</button>
+                <div class="user-menu" id="userMenu">
+                    <div class="user-avatar" id="userAvatar">U</div>
+                    <span id="userName">Usuário</span>
+                </div>
+            </div>
+        </nav>
+
+        <!-- Main Content -->
+        <div class="app-main">
+            <!-- Sidebar -->
+            <aside class="sidebar">
+                <div class="sidebar-header">
+                    <h2>Projetos</h2>
+                </div>
+                <div class="projects-list" id="projectsList">
+                    <div class="empty-state">
+                        <p>Nenhum projeto</p>
+                    </div>
+                </div>
+                <div class="sidebar-footer">
+                    <button class="btn btn-primary" id="newProjectBtn" style="width: 100%;">+ Novo Projeto</button>
+                </div>
+            </aside>
+
+            <!-- Content Area -->
+            <main class="content-area" id="contentArea">
+                <div class="empty-state" style="margin-top: 100px;">
+                    <div class="empty-state-icon">📁</div>
+                    <p class="empty-state-text">Nenhum projeto selecionado</p>
+                    <p class="empty-state-subtext">Crie um novo projeto ou selecione um existente</p>
+                </div>
+            </main>
+        </div>
+    </div>
+
+    <!-- Modal: Novo Projeto -->
+    <div id="newProjectModal" class="modal d-none">
+        <div class="modal-content" style="max-width: 520px;">
+            <div class="modal-header">
+                <h2 class="modal-title">Novo Projeto</h2>
+                <button class="modal-close closeModal">&times;</button>
+            </div>
+            <div class="modal-body">
+                <form id="newProjectForm">
+                    <div class="form-group">
+                        <label for="projectName">Nome do Projeto</label>
+                        <input type="text" id="projectName" class="form-input" required>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="projectDescription">Descrição</label>
+                        <input type="text" id="projectDescription" class="form-input">
+                    </div>
+
+                    <div class="form-group">
+                        <label for="projectDirectory">Diretório de Áudios</label>
+                        <input type="text" id="projectDirectory" class="form-input" required
+                               placeholder="C:\Projetos\Audios">
+                        <small style="color: var(--gray-600); font-size: 0.8125rem;">
+                            Caminho absoluto onde estão os arquivos de áudio
+                        </small>
+                    </div>
+
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-secondary closeModal">Cancelar</button>
+                        <button type="submit" class="btn btn-primary">Criar Projeto</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal: Detalhes da Transcrição -->
+    <div id="transcriptionModal" class="modal d-none">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h2 class="modal-title" id="transcriptionModalTitle">Detalhes</h2>
+                <button class="modal-close closeModal">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div class="card">
+                    <div id="transcriptionDetails"></div>
+                </div>
+
+                <div class="card">
+                    <h4>🔊 Reproduzir Áudio</h4>
+                    <audio id="audioPlayer" controls style="width: 100%; margin-top: 12px;"></audio>
+                </div>
+
+                <div class="card">
+                    <h4>Texto Transcrito</h4>
+                    <div id="transcriptionText" style="white-space: pre-wrap; line-height: 1.6; margin-top: 12px;"></div>
+                </div>
+
+                <div class="modal-footer">
+                    <button class="btn btn-secondary" id="copyTextBtn">📋 Copiar Texto</button>
+                    <button class="btn btn-secondary" id="downloadTextBtn">⬇️ Baixar .txt</button>
+                    <button class="btn btn-primary" id="retranscribeBtn">🔄 Re-transcrever (Alta Qualidade)</button>
+                    <button class="btn btn-danger" id="deleteTranscriptionBtn">🗑️ Deletar</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal: Informações do Sistema -->
+    <div id="systemInfoModal" class="modal d-none">
+        <div class="modal-content" style="max-width: 600px;">
+            <div class="modal-header">
+                <h2 class="modal-title">Informações do Sistema</h2>
+                <button class="modal-close closeModal">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div id="systemInfo"></div>
+            </div>
+        </div>
+    </div>
+
+    <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>
