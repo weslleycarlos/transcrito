@@ -1,9 +1,14 @@
 """
 Rotas de transcrição de áudio
 """
-from flask import Blueprint, request, jsonify, send_from_directory, Response, stream_with_context
+from flask import Blueprint, request, jsonify, send_file, Response, stream_with_context, current_app
 from pathlib import Path
 from werkzeug.utils import secure_filename
+from datetime import datetime
+from urllib.parse import unquote
+from concurrent.futures import ProcessPoolExecutor, as_completed
+import queue
+import threading
 import os
 import logging
 import mimetypes
@@ -11,9 +16,38 @@ import json
 from config import SUPPORTED_FORMATS, MAX_FILE_SIZE
 from app.models import db, Project, Transcription
 from app.auth import jwt_required_custom
-from app.transcriber import transcriber
+from app.transcriber import get_transcriber, transcribe_file_worker, get_max_parallel_workers
+from app.routes_projects import get_relative_path
+
+
+def get_all_audio_files_recursive(directories):
+    """
+    Obtém todos os arquivos de áudio recursivamente de múltiplos diretórios
+    
+    Args:
+        directories: Lista de caminhos de diretórios
+    
+    Returns:
+        Lista de Path objects dos arquivos de áudio
+    """
+    audio_files = []
+    
+    for directory in directories:
+        dir_path = Path(directory)
+        if not dir_path.exists():
+            continue
+            
+        # Fazer busca recursiva
+        for file_path in dir_path.rglob('*'):
+            if file_path.is_file() and file_path.suffix.lower() in SUPPORTED_FORMATS:
+                audio_files.append(file_path)
+    
+    return audio_files
 
 logger = logging.getLogger(__name__)
+
+batch_jobs = {}
+batch_jobs_lock = threading.Lock()
 
 api_bp = Blueprint('api', __name__)
 
@@ -71,7 +105,7 @@ def delete_transcription(current_user, transcription_id):
         return jsonify({"error": str(e)}), 500
 
 
-@api_bp.route('/audio/<int:project_id>/<filename>', methods=['GET'])
+@api_bp.route('/audio/<int:project_id>/<path:filename>', methods=['GET'])
 @jwt_required_custom
 def serve_audio(current_user, project_id, filename):
     """Serve arquivo de áudio com validação de segurança"""
@@ -86,15 +120,40 @@ def serve_audio(current_user, project_id, filename):
         if not project:
             return jsonify({"error": "Projeto não encontrado"}), 404
         
-        # Sanitizar filename
-        safe_filename = secure_filename(filename)
-        file_path = Path(project.audio_directory) / safe_filename
+        # URL-decode o filename (para lidar com caracteres especiais e caminhos com subdirs)
+        decoded_filename = unquote(filename)
         
-        # Validação de path traversal
-        if not file_path.resolve().is_relative_to(Path(project.audio_directory).resolve()):
-            return jsonify({"error": "Acesso negado"}), 403
+        # Converter forward slashes em separador do SO (importante para Windows)
+        normalized_filename = decoded_filename.replace('/', os.sep)
         
-        if not file_path.exists():
+        # Coletar todos os diretórios a serem verificados
+        directories_to_check = [project.audio_directory]
+        if project.additional_directories:
+            directories_to_check.extend(project.additional_directories)
+        
+        # Tentar encontrar o arquivo em qualquer um dos diretórios
+        file_path = None
+        found_in_dir = None
+        
+        for base_dir in directories_to_check:
+            candidate_path = Path(base_dir) / normalized_filename
+            
+            # Validação de path traversal
+            try:
+                candidate_path.resolve().relative_to(Path(base_dir).resolve())
+            except ValueError:
+                # Arquivo está tentando sair do diretório, skip
+                continue
+            
+            if candidate_path.exists():
+                file_path = candidate_path
+                found_in_dir = base_dir
+                break
+        
+        if file_path is None:
+            logger.error(f"Arquivo não encontrado: {decoded_filename}")
+            logger.error(f"Diretórios verificados: {directories_to_check}")
+            logger.error(f"Arquivo normalizado: {normalized_filename}")
             return jsonify({"error": "Arquivo não encontrado"}), 404
         
         # Determinar MIME type
@@ -113,10 +172,11 @@ def serve_audio(current_user, project_id, filename):
             }
             mime_type = mime_types.get(ext, 'audio/mpeg')
         
-        return send_from_directory(
-            project.audio_directory,
-            safe_filename,
-            mimetype=mime_type
+        # Usar send_file com o caminho completo (funciona melhor com caminhos com subdiretórios)
+        return send_file(
+            str(file_path),
+            mimetype=mime_type,
+            as_attachment=False
         )
         
     except Exception as e:
@@ -149,6 +209,7 @@ def retranscribe(current_user, transcription_id):
         db.session.commit()
         
         # Re-transcrever com alta qualidade
+        transcriber = get_transcriber()
         result = transcriber.transcribe(file_path, high_quality=True)
         
         transcription.text = result['text']
@@ -220,6 +281,8 @@ def upload_file(current_user, project_id):
         
         file.save(str(file_path))
         file_size = os.path.getsize(file_path)
+        file_mtime = os.path.getmtime(file_path)
+        file_date = datetime.fromtimestamp(file_mtime)
         
         # Validar tamanho
         if file_size > MAX_FILE_SIZE:
@@ -234,6 +297,7 @@ def upload_file(current_user, project_id):
             original_filename=original_filename,
             status='processing',
             file_size=file_size,
+            file_date=file_date,
             project_id=project.id
         )
         db.session.add(transcription)
@@ -241,6 +305,7 @@ def upload_file(current_user, project_id):
         
         # Transcrever
         try:
+            transcriber = get_transcriber()
             result = transcriber.transcribe(file_path, high_quality=False)
             
             transcription.text = result['text']
@@ -270,90 +335,455 @@ def upload_file(current_user, project_id):
 @jwt_required_custom
 def batch_transcribe_stream(current_user, project_id):
     """Transcreve múltiplos arquivos com SSE (EventSource usa GET)"""
-    
+    def _emit_event(queue_ref, payload):
+        try:
+            queue_ref.put(payload, timeout=1)
+        except queue.Full:
+            try:
+                queue_ref.get_nowait()
+            except queue.Empty:
+                pass
+            queue_ref.put(payload, timeout=1)
+
+    def _run_batch_job(app, queue_ref, stop_event, pending_files, valid_directories, project_id, user_id, job_key):
+        with app.app_context():
+            processed = 0
+            errors = 0
+            completed = 0
+            submitted = 0
+            total = len(pending_files)
+
+            _emit_event(queue_ref, {"type": "start", "total": total})
+
+            requested_workers = int(os.environ.get("WHISPER_PARALLEL_WORKERS", "1"))
+            workers = get_max_parallel_workers(requested_workers)
+            if workers < requested_workers:
+                _emit_event(queue_ref, {
+                    "type": "info",
+                    "message": f"Workers reduzidos por VRAM: {workers}"
+                })
+
+            mode = os.environ.get("WHISPER_PARALLEL_MODE", "process").lower()
+            if mode not in ["process", "hybrid"]:
+                mode = "process"
+
+            _emit_event(queue_ref, {
+                "type": "info",
+                "message": f"Modo: {mode} | Workers: {workers}"
+            })
+
+            counts_lock = threading.Lock()
+
+            def update_counts(is_error=False):
+                nonlocal processed, errors, completed
+                with counts_lock:
+                    completed += 1
+                    if is_error:
+                        errors += 1
+                    else:
+                        processed += 1
+                    return completed, processed, errors
+
+            def update_submitted():
+                nonlocal submitted
+                with counts_lock:
+                    submitted += 1
+                    return submitted
+
+            if workers <= 1:
+                transcriber = get_transcriber()
+                preload_queue = queue.Queue(maxsize=2)
+
+                def preload_worker():
+                    for file_path in pending_files:
+                        if stop_event.is_set():
+                            break
+                        try:
+                            audio = transcriber.load_audio(file_path)
+                            preload_queue.put({
+                                "file_path": file_path,
+                                "audio": audio,
+                                "error": None
+                            })
+                        except Exception as e:
+                            preload_queue.put({
+                                "file_path": file_path,
+                                "audio": None,
+                                "error": str(e)
+                            })
+                    preload_queue.put(None)
+
+                threading.Thread(target=preload_worker, daemon=True).start()
+
+                while True:
+                    item = preload_queue.get()
+                    if item is None:
+                        break
+
+                    file_path = item["file_path"]
+                    audio = item["audio"]
+                    preload_error = item["error"]
+
+                    relative_path = get_relative_path(file_path, valid_directories)
+
+                    submitted_count = update_submitted()
+                    _emit_event(queue_ref, {
+                        "type": "processing",
+                        "current": submitted_count,
+                        "total": total,
+                        "filename": file_path.name,
+                        "submitted": submitted_count,
+                        "completed": completed
+                    })
+
+                    transcription = None
+                    if stop_event.is_set():
+                        break
+
+                    try:
+                        file_size = file_path.stat().st_size
+                        file_mtime = file_path.stat().st_mtime
+                        file_date = datetime.fromtimestamp(file_mtime)
+
+                        transcription = Transcription(
+                            filename=relative_path,
+                            original_filename=file_path.name,
+                            status='processing',
+                            file_size=file_size,
+                            file_date=file_date,
+                            project_id=project_id
+                        )
+                        db.session.add(transcription)
+                        db.session.commit()
+
+                        if preload_error:
+                            raise RuntimeError(preload_error)
+
+                        result = transcriber.transcribe(file_path, high_quality=False, audio=audio)
+
+                        transcription.text = result['text']
+                        transcription.status = 'completed'
+                        transcription.duration = result.get('duration')
+                        transcription.model_used = result.get('model_used')
+                        db.session.commit()
+
+                        current, processed, errors = update_counts(False)
+
+                        _emit_event(queue_ref, {
+                            "type": "success",
+                            "current": current,
+                            "total": total,
+                            "filename": file_path.name,
+                            "processed": processed,
+                            "errors": errors,
+                            "submitted": submitted,
+                            "completed": current
+                        })
+
+                    except Exception as e:
+                        logger.error(f"Erro ao processar {file_path.name}: {str(e)}")
+                        if transcription:
+                            transcription.status = 'error'
+                            transcription.error_message = str(e)
+                            db.session.commit()
+
+                        current, processed, errors = update_counts(True)
+
+                        _emit_event(queue_ref, {
+                            "type": "error_file",
+                            "current": current,
+                            "total": total,
+                            "filename": file_path.name,
+                            "error": str(e),
+                            "processed": processed,
+                            "errors": errors,
+                            "submitted": submitted,
+                            "completed": current
+                        })
+            else:
+                if mode == "hybrid":
+                    pool_workers = max(1, workers - 1)
+                    local_files = pending_files[:1]
+                    pool_files = pending_files[1:]
+                else:
+                    pool_workers = workers
+                    local_files = []
+                    pool_files = pending_files
+
+                executor = ProcessPoolExecutor(max_workers=pool_workers)
+                with batch_jobs_lock:
+                    job = batch_jobs.get(job_key)
+                    if job is not None:
+                        job["executor"] = executor
+                futures = {}
+
+                def local_worker(files):
+                    if not files:
+                        return
+                    with app.app_context():
+                        transcriber = get_transcriber()
+                        for file_path in files:
+                            if stop_event.is_set():
+                                return
+                            relative_path = get_relative_path(file_path, valid_directories)
+                            submitted_count = update_submitted()
+                            _emit_event(queue_ref, {
+                                "type": "processing",
+                                "current": submitted_count,
+                                "total": total,
+                                "filename": file_path.name,
+                                "submitted": submitted_count,
+                                "completed": completed
+                            })
+
+                            transcription = None
+                            if stop_event.is_set():
+                                return
+
+                            try:
+                                audio = transcriber.load_audio(file_path)
+                                file_size = file_path.stat().st_size
+                                file_mtime = file_path.stat().st_mtime
+                                file_date = datetime.fromtimestamp(file_mtime)
+
+                                transcription = Transcription(
+                                    filename=relative_path,
+                                    original_filename=file_path.name,
+                                    status='processing',
+                                    file_size=file_size,
+                                    file_date=file_date,
+                                    project_id=project_id
+                                )
+                                db.session.add(transcription)
+                                db.session.commit()
+
+                                result = transcriber.transcribe(file_path, high_quality=False, audio=audio)
+
+                                transcription.text = result['text']
+                                transcription.status = 'completed'
+                                transcription.duration = result.get('duration')
+                                transcription.model_used = result.get('model_used')
+                                db.session.commit()
+
+                                current, processed, errors = update_counts(False)
+
+                                _emit_event(queue_ref, {
+                                    "type": "success",
+                                    "current": current,
+                                    "total": total,
+                                    "filename": file_path.name,
+                                    "processed": processed,
+                                    "errors": errors,
+                                    "submitted": submitted,
+                                    "completed": current
+                                })
+                            except Exception as e:
+                                logger.error(f"Erro ao processar {file_path.name}: {str(e)}")
+                                if transcription:
+                                    transcription.status = 'error'
+                                    transcription.error_message = str(e)
+                                    db.session.commit()
+
+                                current, processed, errors = update_counts(True)
+
+                                _emit_event(queue_ref, {
+                                    "type": "error_file",
+                                    "current": current,
+                                    "total": total,
+                                    "filename": file_path.name,
+                                    "error": str(e),
+                                    "processed": processed,
+                                    "errors": errors,
+                                    "submitted": submitted,
+                                    "completed": current
+                                })
+
+                local_thread = threading.Thread(target=local_worker, args=(local_files,), daemon=True)
+                local_thread.start()
+
+                try:
+                    for file_path in pool_files:
+                        if stop_event.is_set():
+                            break
+                        relative_path = get_relative_path(file_path, valid_directories)
+                        file_size = file_path.stat().st_size
+                        file_mtime = file_path.stat().st_mtime
+                        file_date = datetime.fromtimestamp(file_mtime)
+
+                        transcription = Transcription(
+                            filename=relative_path,
+                            original_filename=file_path.name,
+                            status='processing',
+                            file_size=file_size,
+                            file_date=file_date,
+                            project_id=project_id
+                        )
+                        db.session.add(transcription)
+                        db.session.commit()
+
+                        future = executor.submit(transcribe_file_worker, str(file_path), False)
+                        futures[future] = {
+                            "transcription_id": transcription.id,
+                            "file_path": file_path
+                        }
+
+                        submitted_count = update_submitted()
+                        _emit_event(queue_ref, {
+                            "type": "processing",
+                            "current": submitted_count,
+                            "total": total,
+                            "filename": file_path.name,
+                            "submitted": submitted_count,
+                            "completed": completed
+                        })
+
+                    for future in as_completed(futures):
+                        if stop_event.is_set():
+                            break
+                        meta = futures[future]
+                        file_path = meta["file_path"]
+                        transcription = Transcription.query.get(meta["transcription_id"])
+
+                        try:
+                            result = future.result()
+                            if transcription:
+                                transcription.text = result['text']
+                                transcription.status = 'completed'
+                                transcription.duration = result.get('duration')
+                                transcription.model_used = result.get('model_used')
+                                db.session.commit()
+
+                            current, processed, errors = update_counts(False)
+
+                            _emit_event(queue_ref, {
+                                "type": "success",
+                                "current": current,
+                                "total": total,
+                                "filename": file_path.name,
+                                "processed": processed,
+                                "errors": errors,
+                                "submitted": submitted,
+                                "completed": current
+                            })
+
+                        except Exception as e:
+                            logger.error(f"Erro ao processar {file_path.name}: {str(e)}")
+                            if transcription:
+                                transcription.status = 'error'
+                                transcription.error_message = str(e)
+                                db.session.commit()
+
+                            current, processed, errors = update_counts(True)
+
+                            _emit_event(queue_ref, {
+                                "type": "error_file",
+                                "current": current,
+                                "total": total,
+                                "filename": file_path.name,
+                                "error": str(e),
+                                "processed": processed,
+                                "errors": errors,
+                                "submitted": submitted,
+                                "completed": current
+                            })
+                finally:
+                    if stop_event.is_set():
+                        executor.shutdown(wait=False, cancel_futures=True)
+                    else:
+                        executor.shutdown(wait=True, cancel_futures=False)
+                    local_thread.join(timeout=2)
+                    with batch_jobs_lock:
+                        job = batch_jobs.get(job_key)
+                        if job is not None:
+                            job.pop("executor", None)
+
+            if stop_event.is_set():
+                _emit_event(queue_ref, {
+                    "type": "stopped",
+                    "processed": processed,
+                    "errors": errors,
+                    "total": total
+                })
+            _emit_event(queue_ref, {
+                "type": "complete",
+                "processed": processed,
+                "errors": errors,
+                "total": total
+            })
+            _emit_event(queue_ref, None)
+
     def generate():
         try:
-            # Validar projeto
             project = Project.query.filter_by(
                 id=project_id,
                 user_id=current_user.id,
                 is_active=True
             ).first()
-            
+
             if not project:
                 yield f"data: {json.dumps({'type': 'error', 'message': 'Projeto não encontrado'})}\n\n"
                 return
-            
-            audio_dir = Path(project.audio_directory)
-            if not audio_dir.exists():
-                yield f"data: {json.dumps({'type': 'error', 'message': 'Diretório não existe'})}\n\n"
+
+            directories_to_scan = [project.audio_directory]
+            if project.additional_directories:
+                directories_to_scan.extend(project.additional_directories)
+
+            valid_directories = []
+            for dir_path in directories_to_scan:
+                audio_dir = Path(dir_path)
+                if audio_dir.exists():
+                    valid_directories.append(dir_path)
+
+            if not valid_directories:
+                yield f"data: {json.dumps({'type': 'error', 'message': 'Nenhum diretório válido'})}\n\n"
                 return
-            
-            # Obter arquivos já cadastrados
+
             existing = {t.filename for t in project.transcriptions}
-            
-            # Listar arquivos pendentes
+            all_audio_files = get_all_audio_files_recursive(valid_directories)
+
             pending_files = []
-            for file_path in audio_dir.iterdir():
-                if file_path.is_file() and file_path.suffix.lower() in SUPPORTED_FORMATS:
-                    if file_path.name not in existing:
-                        pending_files.append(file_path)
-            
+            for file_path in all_audio_files:
+                relative_path = get_relative_path(file_path, valid_directories)
+                if relative_path not in existing:
+                    pending_files.append(file_path)
+
             total = len(pending_files)
-            
             if total == 0:
                 yield f"data: {json.dumps({'type': 'complete', 'message': 'Nenhum arquivo novo'})}\n\n"
                 return
-            
-            yield f"data: {json.dumps({'type': 'start', 'total': total})}\n\n"
-            
-            processed = 0
-            errors = 0
-            
-            for i, file_path in enumerate(pending_files):
-                filename = file_path.name
-                current = i + 1
-                
-                yield f"data: {json.dumps({'type': 'processing', 'current': current, 'total': total, 'filename': filename})}\n\n"
-                
-                try:
-                    file_size = file_path.stat().st_size
-                    
-                    transcription = Transcription(
-                        filename=filename,
-                        original_filename=filename,
-                        status='processing',
-                        file_size=file_size,
-                        project_id=project.id
+
+            app = current_app._get_current_object()
+            job_key = f"{current_user.id}:{project_id}"
+
+            with batch_jobs_lock:
+                job = batch_jobs.get(job_key)
+                if job and job.get("thread") and job["thread"].is_alive():
+                    queue_ref = job["queue"]
+                else:
+                    queue_ref = queue.Queue(maxsize=200)
+                    stop_event = threading.Event()
+                    job = {
+                        "queue": queue_ref,
+                        "thread": None,
+                        "stop_event": stop_event
+                    }
+                    batch_jobs[job_key] = job
+                    thread = threading.Thread(
+                        target=_run_batch_job,
+                        args=(app, queue_ref, stop_event, pending_files, valid_directories, project_id, current_user.id, job_key),
+                        daemon=True
                     )
-                    db.session.add(transcription)
-                    db.session.commit()
-                    
-                    # Transcrever
-                    result = transcriber.transcribe(file_path, high_quality=False)
-                    
-                    transcription.text = result['text']
-                    transcription.status = 'completed'
-                    transcription.duration = result.get('duration')
-                    transcription.model_used = result.get('model_used')
-                    db.session.commit()
-                    
-                    processed += 1
-                    
-                    yield f"data: {json.dumps({'type': 'success', 'current': current, 'total': total, 'filename': filename, 'processed': processed, 'errors': errors})}\n\n"
-                    
-                except Exception as e:
-                    logger.error(f"Erro ao processar {filename}: {str(e)}")
-                    if transcription:
-                        transcription.status = 'error'
-                        transcription.error_message = str(e)
-                        db.session.commit()
-                    errors += 1
-                    
-                    yield f"data: {json.dumps({'type': 'error_file', 'current': current, 'total': total, 'filename': filename, 'error': str(e), 'processed': processed, 'errors': errors})}\n\n"
-            
-            yield f"data: {json.dumps({'type': 'complete', 'processed': processed, 'errors': errors, 'total': total})}\n\n"
-            
+                    job["thread"] = thread
+                    thread.start()
+
+            while True:
+                event = queue_ref.get()
+                if event is None:
+                    break
+                yield f"data: {json.dumps(event)}\n\n"
+                if event.get("type") == "complete":
+                    break
+
         except Exception as e:
             logger.error(f"Erro no stream: {str(e)}")
             yield f"data: {json.dumps({'type': 'error', 'message': str(e)})}\n\n"
@@ -366,6 +796,44 @@ def batch_transcribe_stream(current_user, project_id):
             'X-Accel-Buffering': 'no'
         }
     )
+
+
+@api_bp.route('/projects/<int:project_id>/batch-transcribe/stop', methods=['POST'])
+@jwt_required_custom
+def stop_batch_transcribe(current_user, project_id):
+    """Solicita parada do processamento em lote"""
+    job_key = f"{current_user.id}:{project_id}"
+    with batch_jobs_lock:
+        job = batch_jobs.get(job_key)
+        if not job:
+            return jsonify({"message": "Nenhum processamento em andamento"}), 200
+
+        stop_event = job.get("stop_event")
+        if stop_event:
+            stop_event.set()
+        executor = job.get("executor")
+        if executor:
+            try:
+                executor.shutdown(wait=False, cancel_futures=True)
+            except Exception:
+                pass
+            try:
+                processes = getattr(executor, "_processes", {})
+                for proc in processes.values():
+                    try:
+                        proc.terminate()
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+        queue_ref = job.get("queue")
+        if queue_ref:
+            try:
+                queue_ref.put({"type": "stopped", "message": "Interrompido pelo usuario"}, timeout=1)
+            except Exception:
+                pass
+
+    return jsonify({"message": "Parada solicitada"}), 200
 
 
 @api_bp.route('/search', methods=['POST'])
@@ -394,7 +862,10 @@ def search_transcriptions(current_user):
                 (Transcription.original_filename.like(f'%{query}%'))
             )
         
-        results = q.order_by(Transcription.created_at.desc()).all()
+        results = q.order_by(
+            Transcription.file_date.desc().nullslast(),
+            Transcription.created_at.desc()
+        ).all()
         
         return jsonify([t.to_dict() for t in results]), 200
         
@@ -408,6 +879,7 @@ def search_transcriptions(current_user):
 def get_system_info(current_user):
     """Retorna informações do sistema"""
     try:
+        transcriber = get_transcriber()
         info = transcriber.get_info()
         return jsonify(info), 200
     except Exception as e:

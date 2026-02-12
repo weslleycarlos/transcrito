@@ -586,6 +586,36 @@ html, body {
     font-size: 0.8125rem;
 }
 
+.progress-meta {
+    display: flex;
+    gap: 12px;
+    flex-wrap: wrap;
+    font-size: 0.85rem;
+    color: var(--gray-600);
+    margin: 6px 0 12px;
+}
+
+.filter-row {
+    display: grid;
+    grid-template-columns: 1.2fr 0.8fr 0.6fr 0.8fr 0.8fr 0.6fr 0.6fr;
+    gap: 8px;
+    margin-bottom: 12px;
+}
+
+.pagination {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    margin-top: 12px;
+}
+
+@media (max-width: 900px) {
+    .filter-row {
+        grid-template-columns: 1fr;
+    }
+}
+
 .log-entry {
     padding: 4px 0;
     border-bottom: 1px solid var(--gray-700);
@@ -750,4 +780,54 @@ html, body {
 
 .gap-3 {
     gap: 12px;
+}
+/* ========== Botões Adicionais ========== */
+.btn-danger-ghost {
+    background: transparent;
+    color: var(--danger);
+    padding: 8px 16px;
+    border: 1px solid transparent;
+}
+
+.btn-danger-ghost:hover {
+    background: rgba(220, 38, 38, 0.1);
+    border-color: var(--danger);
+}
+
+/* ========== Progress Components ========== */
+.progress-wrapper {
+    padding: 16px 0;
+}
+
+.progress-status {
+    font-size: 0.9375rem;
+    font-weight: 500;
+    color: var(--gray-700);
+    margin-bottom: 12px;
+}
+
+.progress-details {
+    font-size: 0.875rem;
+    color: var(--gray-600);
+}
+
+.progress-details > div {
+    margin-bottom: 4px;
+}
+
+/* ========== Additional Directory Fields ========== */
+.additional-dir-field {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 8px;
+    align-items: center;
+}
+
+.additional-dir-field .form-input {
+    flex: 1;
+}
+
+.additional-dir-field .btn {
+    padding: 8px 12px;
+    min-width: auto;
 }

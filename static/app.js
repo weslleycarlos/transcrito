@@ -8,6 +8,23 @@ let currentUser = null;
 let currentProject = null;
 let token = null;
 let eventSource = null;
+let transcriptionState = {
+    page: 1,
+    perPage: 50,
+    sort: 'file_date',
+    order: 'desc',
+    query: '',
+    dateFrom: '',
+    dateTo: '',
+    minSize: '',
+    maxSize: '',
+    minDuration: '',
+    maxDuration: ''
+};
+
+const LOG_MAX_ENTRIES = 200;
+let logBuffer = [];
+let logFlushTimer = null;
 
 // ========== Inicialização ==========
 document.addEventListener('DOMContentLoaded', () => {
@@ -47,6 +64,13 @@ function setupEventListeners() {
 
     // Novo projeto
     document.getElementById('newProjectBtn').addEventListener('click', () => {
+        // Limpar form
+        document.getElementById('newProjectForm').reset();
+        document.getElementById('projectId').value = '';
+        document.getElementById('projectModalTitle').textContent = 'Novo Projeto';
+        document.getElementById('submitProjectBtn').textContent = 'Criar Projeto';
+        clearAdditionalDirectories();
+        
         document.getElementById('newProjectModal').classList.remove('d-none');
     });
 
@@ -130,6 +154,7 @@ function renderProjects(projects) {
         <div class="project-item ${currentProject && currentProject.id === p.id ? 'active' : ''}" 
              onclick="selectProject(${p.id})">
             <div class="project-name">${escapeHtml(p.name)}</div>
+            <div class="project-directory" style="font-size: 0.75rem; color: var(--gray-600); margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(p.audio_directory)}">📁 ${escapeHtml(p.audio_directory)}</div>
             <div class="project-stats">
                 ${p.stats ? p.stats.completed : 0} transcrições
             </div>
@@ -178,10 +203,38 @@ async function loadProjectContent() {
             </div>
         </div>
 
+        <!-- Project Info -->
+        <div class="card">
+            <div style="padding: 16px;">
+                <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 12px;">
+                    <div>
+                        <h2 class="card-title">${escapeHtml(currentProject.name)}</h2>
+                        ${currentProject.description ? `<p style="color: var(--gray-600); margin-top: 4px;">${escapeHtml(currentProject.description)}</p>` : ''}
+                    </div>
+                    <div class="d-flex gap-2">
+                        <button class="btn btn-ghost" onclick="editProject()" title="Editar projeto">✏️</button>
+                        <button class="btn btn-ghost" onclick="clearProjectTranscriptions()" title="Limpar transcrições">🗑️</button>
+                        <button class="btn btn-danger-ghost" onclick="deleteProjectConfirm()" title="Deletar projeto">❌</button>
+                    </div>
+                </div>
+                <div style="background: var(--gray-100); padding: 8px 12px; border-radius: 4px; margin-bottom: 12px; font-size: 0.875rem;">
+                    <strong>📁 Pasta Principal:</strong> <code style="color: var(--gray-700); word-break: break-all;">${escapeHtml(currentProject.audio_directory)}</code>
+                    ${currentProject.additional_directories && currentProject.additional_directories.length > 0 ? `
+                        <div style="margin-top: 8px;">
+                            <strong>📂 Pastas adicionais:</strong>
+                            ${currentProject.additional_directories.map(dir => `
+                                <div style="margin-top: 4px;"><code style="color: var(--gray-700); word-break: break-all;">${escapeHtml(dir)}</code></div>
+                            `).join('')}
+                        </div>
+                    ` : ''}
+                </div>
+            </div>
+        </div>
+
         <!-- Actions -->
         <div class="card">
             <div class="card-header">
-                <h2 class="card-title">${escapeHtml(currentProject.name)}</h2>
+                <h3 style="margin: 0;">Transcrições</h3>
                 <div class="d-flex gap-2">
                     <button class="btn btn-secondary" onclick="scanProjectFiles()">🔍 Escanear Novos Arquivos</button>
                     <button class="btn btn-primary" onclick="showUploadDialog()">📤 Upload de Arquivo</button>
@@ -190,8 +243,22 @@ async function loadProjectContent() {
 
             <div id="progressSection" class="d-none"></div>
             
-            <div class="mb-3">
+            <div class="filter-row">
                 <input type="text" id="searchInput" class="form-input" placeholder="Buscar transcrições...">
+                <select id="sortSelect" class="form-input">
+                    <option value="file_date">Data do arquivo</option>
+                    <option value="file_size">Tamanho</option>
+                    <option value="duration">Duração</option>
+                    <option value="created_at">Data de processamento</option>
+                </select>
+                <select id="orderSelect" class="form-input">
+                    <option value="desc">Desc</option>
+                    <option value="asc">Asc</option>
+                </select>
+                <input type="date" id="dateFrom" class="form-input" title="Data inicial">
+                <input type="date" id="dateTo" class="form-input" title="Data final">
+                <input type="number" id="minSize" class="form-input" placeholder="Min MB" min="0">
+                <input type="number" id="maxSize" class="form-input" placeholder="Max MB" min="0">
             </div>
 
             <div class="transcription-list" id="transcriptionList">
@@ -199,6 +266,8 @@ async function loadProjectContent() {
                     <p>Carregando...</p>
                 </div>
             </div>
+
+            <div class="pagination" id="transcriptionPagination"></div>
         </div>
     `;
 
@@ -206,8 +275,14 @@ async function loadProjectContent() {
     loadProjectStats();
     loadTranscriptions();
 
-    // Search
+    // Filtros e busca
     document.getElementById('searchInput').addEventListener('input', debounce(handleSearch, 300));
+    document.getElementById('sortSelect').addEventListener('change', handleFiltersChange);
+    document.getElementById('orderSelect').addEventListener('change', handleFiltersChange);
+    document.getElementById('dateFrom').addEventListener('change', handleFiltersChange);
+    document.getElementById('dateTo').addEventListener('change', handleFiltersChange);
+    document.getElementById('minSize').addEventListener('change', handleFiltersChange);
+    document.getElementById('maxSize').addEventListener('change', handleFiltersChange);
 }
 
 async function loadProjectStats() {
@@ -222,20 +297,38 @@ async function loadProjectStats() {
     }
 }
 
+function buildTranscriptionQueryParams() {
+    const params = new URLSearchParams();
+    params.set('page', transcriptionState.page);
+    params.set('per_page', transcriptionState.perPage);
+    params.set('sort', transcriptionState.sort);
+    params.set('order', transcriptionState.order);
+    if (transcriptionState.query) params.set('query', transcriptionState.query);
+    if (transcriptionState.dateFrom) params.set('date_from', transcriptionState.dateFrom);
+    if (transcriptionState.dateTo) params.set('date_to', transcriptionState.dateTo);
+    if (transcriptionState.minSize) params.set('min_size', Math.round(parseFloat(transcriptionState.minSize) * 1024 * 1024));
+    if (transcriptionState.maxSize) params.set('max_size', Math.round(parseFloat(transcriptionState.maxSize) * 1024 * 1024));
+    return params.toString();
+}
+
 async function loadTranscriptions() {
     try {
-        const transcriptions = await apiRequest(`/projects/${currentProject.id}/transcriptions`);
+        const queryString = buildTranscriptionQueryParams();
+        const transcriptions = await apiRequest(`/projects/${currentProject.id}/transcriptions?${queryString}`);
         renderTranscriptions(transcriptions);
     } catch (error) {
         showToast('Erro ao carregar transcrições', 'error');
     }
 }
 
-function renderTranscriptions(transcriptions) {
+function renderTranscriptions(response) {
     const container = document.getElementById('transcriptionList');
+    const pagination = document.getElementById('transcriptionPagination');
+    const transcriptions = Array.isArray(response) ? response : response.items;
 
     if (!transcriptions || transcriptions.length === 0) {
         container.innerHTML = '<div class="empty-state"><p>Nenhuma transcrição encontrada</p></div>';
+        if (pagination) pagination.innerHTML = '';
         return;
     }
 
@@ -248,25 +341,54 @@ function renderTranscriptions(transcriptions) {
             <div class="transcription-meta">
                 <span>💾 ${formatFileSize(t.file_size)}</span>
                 <span>⏱️ ${formatDuration(t.duration)}</span>
-                <span>📅 ${formatDate(t.created_at)}</span>
+                <span>📅 ${formatDate(t.file_date || t.created_at)}</span>
                 ${t.model_used ? `<span>🤖 ${t.model_used}</span>` : ''}
             </div>
             ${t.text ? `<div class="transcription-preview">${escapeHtml(t.text)}</div>` : ''}
         </div>
     `).join('');
+
+    if (pagination && response && response.page) {
+        renderPagination(response, pagination);
+    }
+}
+
+function renderPagination(response, container) {
+    const { page, total_pages, total } = response;
+    const prevDisabled = page <= 1 ? 'disabled' : '';
+    const nextDisabled = page >= total_pages ? 'disabled' : '';
+    container.innerHTML = `
+        <button class="btn btn-secondary" ${prevDisabled} onclick="goToPage(${page - 1})">◀</button>
+        <span>Página ${page} de ${total_pages} (${total})</span>
+        <button class="btn btn-secondary" ${nextDisabled} onclick="goToPage(${page + 1})">▶</button>
+    `;
+}
+
+function goToPage(page) {
+    transcriptionState.page = Math.max(1, page);
+    loadTranscriptions();
 }
 
 async function handleSearch() {
     const query = document.getElementById('searchInput').value;
+    transcriptionState.query = query;
+    transcriptionState.page = 1;
     try {
-        const results = await apiRequest('/search', {
-            method: 'POST',
-            body: JSON.stringify({ query, project_id: currentProject.id })
-        });
-        renderTranscriptions(results);
+        await loadTranscriptions();
     } catch (error) {
         console.error('Erro na busca:', error);
         }
+}
+
+function handleFiltersChange() {
+    transcriptionState.sort = document.getElementById('sortSelect').value;
+    transcriptionState.order = document.getElementById('orderSelect').value;
+    transcriptionState.dateFrom = document.getElementById('dateFrom').value;
+    transcriptionState.dateTo = document.getElementById('dateTo').value;
+    transcriptionState.minSize = document.getElementById('minSize').value;
+    transcriptionState.maxSize = document.getElementById('maxSize').value;
+    transcriptionState.page = 1;
+    loadTranscriptions();
 }
 
 // ========== Transcrições ==========
@@ -281,7 +403,7 @@ async function showTranscriptionDetails(transcriptionId) {
             <p><strong>Duração:</strong> ${formatDuration(t.duration)}</p>
             <p><strong>Status:</strong> <span class="badge badge-${t.status}">${t.status}</span></p>
             <p><strong>Modelo:</strong> ${t.model_used || 'N/A'}</p>
-            <p><strong>Data:</strong> ${formatDate(t.created_at)}</p>
+            <p><strong>Data do Arquivo:</strong> ${formatDate(t.file_date || t.created_at)}</p>
         `;
         document.getElementById('transcriptionText').textContent = t.text || 'Sem transcrição';
         
@@ -351,6 +473,10 @@ function showUploadDialog() {
     input.click();
 }
 
+let uploadStartTime = 0;
+let uploadLastTime = 0;
+let uploadLastLoaded = 0;
+
 async function uploadFile(file) {
     if (!file) return;
 
@@ -358,26 +484,88 @@ async function uploadFile(file) {
     formData.append('file', file);
 
     try {
-        showToast('Enviando e transcrevendo...', 'info');
+        // Mostrar modal de progresso
+        document.getElementById('uploadFileName').textContent = escapeHtml(file.name);
+        document.getElementById('uploadProgressModal').classList.remove('d-none');
+        document.getElementById('uploadStatus').textContent = 'Enviando arquivo...';
+        document.getElementById('uploadPercent').textContent = '0';
+        document.getElementById('uploadProgressBar').style.width = '0%';
+        document.getElementById('uploadSpeed').textContent = '';
+        document.getElementById('uploadETA').textContent = '';
         
-        const response = await fetch(`${API_BASE}/projects/${currentProject.id}/upload`, {
-            method: 'POST',
-            headers: { 'Authorization': `Bearer ${token}` },
-            body: formData
+        uploadStartTime = Date.now();
+        uploadLastTime = uploadStartTime;
+        uploadLastLoaded = 0;
+        
+        const xhr = new XMLHttpRequest();
+        
+        // Acompanhar progresso do upload
+        xhr.upload.addEventListener('progress', (e) => {
+            if (e.lengthComputable) {
+                const percentComplete = Math.round((e.loaded / e.total) * 100);
+                document.getElementById('uploadPercent').textContent = percentComplete;
+                document.getElementById('uploadProgressBar').style.width = percentComplete + '%';
+                
+                // Calcular velocidade e ETA
+                const currentTime = Date.now();
+                const timeElapsed = (currentTime - uploadLastTime) / 1000; // segundos
+                
+                if (timeElapsed > 0.5) {
+                    const bytesDiff = e.loaded - uploadLastLoaded;
+                    const speedBps = bytesDiff / timeElapsed;
+                    const speedMBps = speedBps / (1024 * 1024);
+                    
+                    const bytesRemaining = e.total - e.loaded;
+                    const etaSeconds = bytesRemaining / speedBps;
+                    
+                    document.getElementById('uploadSpeed').textContent = `Velocidade: ${speedMBps.toFixed(2)} MB/s`;
+                    document.getElementById('uploadETA').textContent = `ETA: ${formatDuration(Math.round(etaSeconds))}`;
+                    
+                    uploadLastTime = currentTime;
+                    uploadLastLoaded = e.loaded;
+                }
+            }
         });
-
-        const data = await response.json();
-
-        if (response.ok) {
-            showToast('Transcrição concluída!', 'success');
-            loadTranscriptions();
-            loadProjectStats();
-        } else {
-            showToast(data.error || 'Erro no upload', 'error');
-        }
+        
+        xhr.addEventListener('loadstart', () => {
+            document.getElementById('uploadStatus').textContent = 'Enviando arquivo...';
+        });
+        
+        xhr.addEventListener('load', () => {
+            if (xhr.status === 200) {
+                document.getElementById('uploadStatus').textContent = 'Transcrevendo...';
+                document.getElementById('uploadPercent').textContent = '100';
+                document.getElementById('uploadProgressBar').style.width = '100%';
+                
+                const response = JSON.parse(xhr.responseText);
+                
+                setTimeout(() => {
+                    showToast('Transcrição concluída!', 'success');
+                    closeUploadModal();
+                    loadTranscriptions();
+                    loadProjectStats();
+                }, 1500);
+            }
+        });
+        
+        xhr.addEventListener('error', () => {
+            const response = JSON.parse(xhr.responseText);
+            showToast(response.error || 'Erro no upload', 'error');
+            closeUploadModal();
+        });
+        
+        xhr.open('POST', `${API_BASE}/projects/${currentProject.id}/upload`);
+        xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+        xhr.send(formData);
+        
     } catch (error) {
         showToast('Erro ao enviar arquivo', 'error');
+        closeUploadModal();
     }
+}
+
+function closeUploadModal() {
+    document.getElementById('uploadProgressModal').classList.add('d-none');
 }
 
 // ========== Scan & Batch ==========
@@ -408,6 +596,12 @@ function startBatchTranscription() {
             <h3>Processando arquivos...</h3>
             <span class="progress-percent" id="progressPercent">0%</span>
         </div>
+        <div class="progress-meta">
+            <span id="progressWorkers">Workers: -</span>
+            <span id="progressActive">Ativos: 0</span>
+            <span id="progressQueued">Enfileirados: 0</span>
+            <span id="progressDone">Concluídos: 0</span>
+        </div>
         <div class="progress-bar">
             <div class="progress-fill" id="progressFill"></div>
         </div>
@@ -435,23 +629,67 @@ function handleSSEMessage(data) {
     switch (data.type) {
         case 'start':
             document.getElementById('progressTotal').textContent = data.total;
+            document.getElementById('progressQueued').textContent = 'Enfileirados: 0';
+            document.getElementById('progressDone').textContent = 'Concluídos: 0';
+            document.getElementById('progressActive').textContent = 'Ativos: 0';
             addLogEntry(`Iniciando processamento de ${data.total} arquivos...`);
             break;
         
         case 'processing':
-            document.getElementById('progressCurrent').textContent = data.current;
-            updateProgress(data.current, data.total);
-            addLogEntry(`Processando: ${data.filename}`);
+            if (typeof data.submitted === 'number') {
+                document.getElementById('progressCurrent').textContent = data.submitted;
+                document.getElementById('progressQueued').textContent = `Enfileirados: ${data.submitted}`;
+                if (typeof data.completed === 'number') {
+                    const active = Math.max(0, data.submitted - data.completed);
+                    document.getElementById('progressActive').textContent = `Ativos: ${active}`;
+                }
+            } else {
+                document.getElementById('progressCurrent').textContent = data.current;
+            }
+            addLogEntry(`Em fila: ${data.filename}`);
             break;
         
         case 'success':
-            updateProgress(data.current, data.total);
+            if (typeof data.completed === 'number') {
+                updateProgress(data.completed, data.total);
+                document.getElementById('progressCurrent').textContent = data.completed;
+                document.getElementById('progressDone').textContent = `Concluídos: ${data.completed}`;
+                if (typeof data.submitted === 'number') {
+                    const active = Math.max(0, data.submitted - data.completed);
+                    document.getElementById('progressActive').textContent = `Ativos: ${active}`;
+                }
+            } else {
+                updateProgress(data.current, data.total);
+                document.getElementById('progressCurrent').textContent = data.current;
+            }
             addLogEntry(`✓ ${data.filename}`);
             if (data.current % 5 === 0) loadTranscriptions();
             break;
         
         case 'error_file':
+            if (typeof data.completed === 'number') {
+                updateProgress(data.completed, data.total);
+                document.getElementById('progressCurrent').textContent = data.completed;
+                document.getElementById('progressDone').textContent = `Concluídos: ${data.completed}`;
+                if (typeof data.submitted === 'number') {
+                    const active = Math.max(0, data.submitted - data.completed);
+                    document.getElementById('progressActive').textContent = `Ativos: ${active}`;
+                }
+            }
             addLogEntry(`✗ ${data.filename}: ${data.error}`);
+            break;
+
+        case 'info':
+            if (data.message && data.message.includes('Workers:')) {
+                document.getElementById('progressWorkers').textContent = data.message;
+            }
+            addLogEntry(`ℹ️ ${data.message}`);
+            break;
+
+        case 'stopped':
+            if (eventSource) eventSource.close();
+            addLogEntry('⏹️ Processamento interrompido');
+            showToast('Processamento interrompido', 'info');
             break;
         
         case 'complete':
@@ -474,41 +712,204 @@ function updateProgress(current, total) {
 }
 
 function addLogEntry(message) {
+    logBuffer.push(`[${new Date().toLocaleTimeString()}] ${message}`);
+    if (logFlushTimer) return;
+    logFlushTimer = setTimeout(flushLogBuffer, 200);
+}
+
+function flushLogBuffer() {
     const log = document.getElementById('progressLog');
-    const entry = document.createElement('div');
-    entry.className = 'log-entry';
-    entry.textContent = `[${new Date().toLocaleTimeString()}] ${message}`;
-    log.appendChild(entry);
+    if (!log) {
+        logBuffer = [];
+        logFlushTimer = null;
+        return;
+    }
+
+    const fragment = document.createDocumentFragment();
+    logBuffer.forEach(text => {
+        const entry = document.createElement('div');
+        entry.className = 'log-entry';
+        entry.textContent = text;
+        fragment.appendChild(entry);
+    });
+    logBuffer = [];
+    log.appendChild(fragment);
+
+    while (log.children.length > LOG_MAX_ENTRIES) {
+        log.removeChild(log.firstChild);
+    }
     log.scrollTop = log.scrollHeight;
+    logFlushTimer = null;
 }
 
 function stopBatchTranscription() {
     if (eventSource) {
         eventSource.close();
-        showToast('Processamento interrompido', 'info');
+    }
+
+    if (currentProject && token) {
+        apiRequest(`/projects/${currentProject.id}/batch-transcribe/stop`, {
+            method: 'POST'
+        }).then(() => {
+            showToast('Parada solicitada', 'info');
+        }).catch(() => {
+            showToast('Erro ao solicitar parada', 'error');
+        });
     }
 }
 
 // ========== Criar Projeto ==========
+let additionalDirCounter = 0;
+
+function addDirectoryField(value = '') {
+    const container = document.getElementById('additionalDirectoriesContainer');
+    const id = ++additionalDirCounter;
+    
+    const fieldDiv = document.createElement('div');
+    fieldDiv.className = 'additional-dir-field';
+    fieldDiv.id = `additional-dir-${id}`;
+    fieldDiv.style.cssText = 'display: flex; gap: 8px; margin-bottom: 8px;';
+    
+    fieldDiv.innerHTML = `
+        <input type="text" class="form-input additional-directory" placeholder="C:\\Outra\\Pasta" value="${escapeHtml(value)}" style="flex: 1;">
+        <button type="button" class="btn btn-danger" onclick="removeDirectoryField(${id})" title="Remover">❌</button>
+    `;
+    
+    container.appendChild(fieldDiv);
+}
+
+function removeDirectoryField(id) {
+    const element = document.getElementById(`additional-dir-${id}`);
+    if (element) {
+        element.remove();
+    }
+}
+
+function getAdditionalDirectories() {
+    const inputs = document.querySelectorAll('.additional-directory');
+    const directories = [];
+    
+    inputs.forEach(input => {
+        const value = input.value.trim();
+        if (value) {
+            directories.push(value);
+        }
+    });
+    
+    return directories;
+}
+
+function clearAdditionalDirectories() {
+    document.getElementById('additionalDirectoriesContainer').innerHTML = '';
+}
+
 async function handleCreateProject(e) {
     e.preventDefault();
 
+    const projectId = document.getElementById('projectId').value;
     const name = document.getElementById('projectName').value;
     const description = document.getElementById('projectDescription').value;
     const audio_directory = document.getElementById('projectDirectory').value;
+    const additional_directories = getAdditionalDirectories();
 
     try {
-        await apiRequest('/projects/', {
-            method: 'POST',
-            body: JSON.stringify({ name, description, audio_directory })
-        });
-
-        showToast('Projeto criado com sucesso!', 'success');
+        if (projectId) {
+            // Atualizar projeto
+            await apiRequest(`/projects/${projectId}`, {
+                method: 'PUT',
+                body: JSON.stringify({ name, description, audio_directory, additional_directories })
+            });
+            showToast('Projeto atualizado com sucesso!', 'success');
+        } else {
+            // Criar novo projeto
+            await apiRequest('/projects/', {
+                method: 'POST',
+                body: JSON.stringify({ name, description, audio_directory, additional_directories })
+            });
+            showToast('Projeto criado com sucesso!', 'success');
+        }
+        
         closeAllModals();
         document.getElementById('newProjectForm').reset();
+        document.getElementById('projectId').value = '';
+        clearAdditionalDirectories();
         loadProjects();
     } catch (error) {
-        showToast(error.message || 'Erro ao criar projeto', 'error');
+        showToast(error.message || 'Erro ao salvar projeto', 'error');
+    }
+}
+
+function editProject() {
+    if (!currentProject) return;
+    
+    document.getElementById('projectId').value = currentProject.id;
+    document.getElementById('projectModalTitle').textContent = 'Editar Projeto';
+    document.getElementById('submitProjectBtn').textContent = 'Atualizar Projeto';
+    document.getElementById('projectName').value = currentProject.name;
+    document.getElementById('projectDescription').value = currentProject.description || '';
+    document.getElementById('projectDirectory').value = currentProject.audio_directory;
+    
+    // Limpar e adicionar diretórios adicionais
+    clearAdditionalDirectories();
+    if (currentProject.additional_directories && currentProject.additional_directories.length > 0) {
+        currentProject.additional_directories.forEach(dir => {
+            addDirectoryField(dir);
+        });
+    }
+    
+    document.getElementById('newProjectModal').classList.remove('d-none');
+}
+
+async function deleteProjectConfirm() {
+    if (!currentProject) return;
+    
+    if (!confirm(`Tem certeza que deseja deletar o projeto "${currentProject.name}"? Todos os dados serão perdidos.`)) {
+        return;
+    }
+    
+    try {
+        await apiRequest(`/projects/${currentProject.id}`, { method: 'DELETE' });
+        showToast('Projeto deletado com sucesso!', 'success');
+        currentProject = null;
+        loadProjects();
+        document.getElementById('contentArea').innerHTML = `
+            <div class="empty-state" style="margin-top: 100px;">
+                <div class="empty-state-icon">📁</div>
+                <p class="empty-state-text">Nenhum projeto selecionado</p>
+                <p class="empty-state-subtext">Crie um novo projeto ou selecione um existente</p>
+            </div>
+        `;
+    } catch (error) {
+        showToast('Erro ao deletar projeto', 'error');
+    }
+}
+
+async function clearProjectTranscriptions() {
+    if (!currentProject) return;
+    
+    if (!confirm(`Deseja limpar todas as ${currentProject.stats?.completed || 0} transcrições deste projeto?\n\nOs arquivos de áudio NÃO serão deletados.`)) {
+        return;
+    }
+    
+    try {
+        showToast('Limpando transcrições...', 'info');
+        const transcriptions = await apiRequest(`/projects/${currentProject.id}/transcriptions`);
+        
+        let deleted = 0;
+        for (const t of transcriptions) {
+            try {
+                await apiRequest(`/transcriptions/${t.id}`, { method: 'DELETE' });
+                deleted++;
+            } catch (error) {
+                console.error(`Erro ao deletar transcrição ${t.id}:`, error);
+            }
+        }
+        
+        showToast(`${deleted} transcrições deletadas!`, 'success');
+        loadProjectStats();
+        loadTranscriptions();
+    } catch (error) {
+        showToast('Erro ao limpar transcrições', 'error');
     }
 }
 

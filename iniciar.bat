@@ -40,6 +40,19 @@ if errorlevel 1 (
     )
     echo [OK] Dependencias instaladas!
     echo.
+) else (
+    pip show waitress >nul 2>&1
+    if errorlevel 1 (
+        echo [INFO] Atualizando dependencias (waitress)...
+        pip install -r requirements.txt
+        if errorlevel 1 (
+            echo [ERRO] Erro ao instalar dependencias!
+            pause
+            exit /b 1
+        )
+        echo [OK] Dependencias atualizadas!
+        echo.
+    )
 )
 
 REM Iniciar a aplicacao
@@ -47,12 +60,12 @@ echo [INFO] Iniciando servidor...
 echo.
 echo ========================================
 echo   Servidor rodando em:
-echo   http://localhost:5000
+echo   http://localhost:8000
 echo ========================================
 echo.
 echo Pressione CTRL+C para parar
 echo.
 
-python run.py
+python run_prod.py
 
 pause

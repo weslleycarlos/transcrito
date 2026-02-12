@@ -5,7 +5,7 @@ Suporta SQLite (desenvolvimento) e PostgreSQL (produção)
 from flask_sqlalchemy import SQLAlchemy
 from flask_bcrypt import Bcrypt
 from datetime import datetime
-from sqlalchemy import Column, Integer, String, Text, Float, DateTime, ForeignKey, Boolean
+from sqlalchemy import Column, Integer, String, Text, Float, DateTime, ForeignKey, Boolean, JSON
 from sqlalchemy.orm import relationship
 import re
 from collections import Counter
@@ -59,6 +59,7 @@ class Project(db.Model):
     name = Column(String(120), nullable=False)
     description = Column(Text)
     audio_directory = Column(String(500), nullable=False)
+    additional_directories = Column(JSON, default=list)  # Subpastas adicionais
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
     is_active = Column(Boolean, default=True)
@@ -76,6 +77,7 @@ class Project(db.Model):
             'name': self.name,
             'description': self.description,
             'audio_directory': self.audio_directory,
+            'additional_directories': self.additional_directories or [],
             'created_at': self.created_at.isoformat() if self.created_at else None,
             'updated_at': self.updated_at.isoformat() if self.updated_at else None,
             'is_active': self.is_active,
@@ -119,6 +121,7 @@ class Transcription(db.Model):
     status = Column(String(20), default='pending', index=True)  # pending, processing, completed, error
     created_at = Column(DateTime, default=datetime.utcnow, index=True)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    file_date = Column(DateTime, index=True)  # Data de modificação do arquivo de áudio
     file_size = Column(Integer)
     duration = Column(Float)
     model_used = Column(String(50))  # Qual modelo foi usado
@@ -137,6 +140,7 @@ class Transcription(db.Model):
             'status': self.status,
             'created_at': self.created_at.isoformat() if self.created_at else None,
             'updated_at': self.updated_at.isoformat() if self.updated_at else None,
+            'file_date': self.file_date.isoformat() if self.file_date else None,
             'file_size': self.file_size,
             'duration': self.duration,
             'model_used': self.model_used,

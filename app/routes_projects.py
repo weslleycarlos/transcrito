@@ -6,12 +6,66 @@ from pathlib import Path
 from app.models import db, Project, Transcription, get_frequent_terms
 from app.auth import jwt_required_custom
 from config import SUPPORTED_FORMATS
+from datetime import datetime
 import logging
 import os
 
 logger = logging.getLogger(__name__)
 
 projects_bp = Blueprint('projects', __name__)
+
+
+def get_all_audio_files_recursive(directories):
+    """
+    Obtém todos os arquivos de áudio recursivamente de múltiplos diretórios
+    
+    Args:
+        directories: Lista de caminhos de diretórios
+    
+    Returns:
+        Lista de Path objects dos arquivos de áudio
+    """
+    audio_files = []
+    
+    for directory in directories:
+        dir_path = Path(directory)
+        if not dir_path.exists():
+            continue
+            
+        # Fazer busca recursiva
+        for file_path in dir_path.rglob('*'):
+            if file_path.is_file() and file_path.suffix.lower() in SUPPORTED_FORMATS:
+                audio_files.append(file_path)
+    
+    return audio_files
+
+
+def get_relative_path(file_path, directories):
+    """
+    Calcula o caminho relativo de um arquivo em relação a um dos diretórios raiz
+    
+    Args:
+        file_path: Path object do arquivo
+        directories: Lista de diretórios raiz
+    
+    Returns:
+        String com o caminho relativo ou apenas o nome se estiver na raiz
+    """
+    file_path = Path(file_path).resolve()
+    
+    for directory in directories:
+        dir_path = Path(directory).resolve()
+        try:
+            # Calcular o caminho relativo
+            rel_path = file_path.relative_to(dir_path)
+            # Usar / na string para compatibilidade (será convertido ao salvar no banco)
+            return str(rel_path).replace('\\', '/')
+        except ValueError:
+            # Arquivo não está neste diretório, continua para o próximo
+            continue
+    
+    # Se não conseguir calcular relativo, retorna apenas o nome
+    return file_path.name
 
 
 @projects_bp.route('/', methods=['GET'])
@@ -132,6 +186,17 @@ def update_project(current_user, project_id):
                     return jsonify({"error": "Diretório não existe"}), 400
                 project.audio_directory = str(audio_path.resolve())
         
+        if 'additional_directories' in data:
+            additional = data.get('additional_directories', [])
+            validated_dirs = []
+            for dir_path in additional:
+                dir_path = dir_path.strip()
+                if dir_path:
+                    p = Path(dir_path)
+                    if p.exists() and p.is_dir():
+                        validated_dirs.append(str(p.resolve()))
+            project.additional_directories = validated_dirs
+        
         db.session.commit()
         
         logger.info(f"Projeto atualizado: {project.name} (id: {project_id})")
@@ -197,12 +262,74 @@ def get_project_transcriptions(current_user, project_id):
         
         if not project:
             return jsonify({"error": "Projeto não encontrado"}), 404
-        
-        transcriptions = project.transcriptions.order_by(
-            Transcription.created_at.desc()
-        ).all()
-        
-        return jsonify([t.to_dict() for t in transcriptions]), 200
+
+        page = max(1, int(request.args.get('page', 1)))
+        per_page = min(200, max(1, int(request.args.get('per_page', 50))))
+        sort = request.args.get('sort', 'file_date')
+        order = request.args.get('order', 'desc').lower()
+        query = request.args.get('query', '').strip()
+        date_from = request.args.get('date_from')
+        date_to = request.args.get('date_to')
+        min_size = request.args.get('min_size')
+        max_size = request.args.get('max_size')
+        min_duration = request.args.get('min_duration')
+        max_duration = request.args.get('max_duration')
+
+        q = Transcription.query.filter_by(project_id=project.id)
+
+        if query:
+            q = q.filter(
+                (Transcription.text.like(f'%{query}%')) |
+                (Transcription.original_filename.like(f'%{query}%'))
+            )
+
+        if date_from:
+            try:
+                dt_from = datetime.fromisoformat(date_from)
+                q = q.filter(Transcription.file_date >= dt_from)
+            except Exception:
+                pass
+        if date_to:
+            try:
+                dt_to = datetime.fromisoformat(date_to)
+                q = q.filter(Transcription.file_date <= dt_to)
+            except Exception:
+                pass
+
+        if min_size:
+            q = q.filter(Transcription.file_size >= int(min_size))
+        if max_size:
+            q = q.filter(Transcription.file_size <= int(max_size))
+
+        if min_duration:
+            q = q.filter(Transcription.duration >= float(min_duration))
+        if max_duration:
+            q = q.filter(Transcription.duration <= float(max_duration))
+
+        sort_map = {
+            'file_date': Transcription.file_date,
+            'created_at': Transcription.created_at,
+            'file_size': Transcription.file_size,
+            'duration': Transcription.duration,
+            'filename': Transcription.original_filename
+        }
+        sort_col = sort_map.get(sort, Transcription.file_date)
+
+        if order == 'asc':
+            q = q.order_by(sort_col.asc().nullsfirst())
+        else:
+            q = q.order_by(sort_col.desc().nullslast())
+
+        total = q.count()
+        items = q.offset((page - 1) * per_page).limit(per_page).all()
+
+        return jsonify({
+            'items': [t.to_dict() for t in items],
+            'page': page,
+            'per_page': per_page,
+            'total': total,
+            'total_pages': max(1, (total + per_page - 1) // per_page)
+        }), 200
         
     except Exception as e:
         logger.error(f"Erro ao listar transcrições: {str(e)}")
@@ -257,7 +384,7 @@ def get_project_frequent_terms(current_user, project_id):
 @projects_bp.route('/<int:project_id>/scan', methods=['POST'])
 @jwt_required_custom
 def scan_project_directory(current_user, project_id):
-    """Escaneia diretório do projeto em busca de novos arquivos"""
+    """Escaneia diretório do projeto em busca de novos arquivos (recursivo)"""
     try:
         project = Project.query.filter_by(
             id=project_id,
@@ -268,27 +395,44 @@ def scan_project_directory(current_user, project_id):
         if not project:
             return jsonify({"error": "Projeto não encontrado"}), 404
         
-        audio_dir = Path(project.audio_directory)
-        if not audio_dir.exists():
-            return jsonify({"error": "Diretório de áudios não existe"}), 400
+        # Coletar todos os diretórios a serem escaneados
+        directories_to_scan = [project.audio_directory]
+        if project.additional_directories:
+            directories_to_scan.extend(project.additional_directories)
+        
+        # Validar diretórios
+        valid_directories = []
+        for dir_path in directories_to_scan:
+            audio_dir = Path(dir_path)
+            if audio_dir.exists():
+                valid_directories.append(dir_path)
+        
+        if not valid_directories:
+            return jsonify({"error": "Nenhum diretório válido encontrado"}), 400
         
         # Obter arquivos já cadastrados
         existing = {t.filename for t in project.transcriptions}
         
-        # Escanear novos arquivos
+        # Escanear novos arquivos recursivamente
+        all_audio_files = get_all_audio_files_recursive(valid_directories)
+        
         pending_files = []
-        for file_path in audio_dir.iterdir():
-            if file_path.is_file() and file_path.suffix.lower() in SUPPORTED_FORMATS:
-                if file_path.name not in existing:
-                    pending_files.append({
-                        'filename': file_path.name,
-                        'size': file_path.stat().st_size
-                    })
+        for file_path in all_audio_files:
+            # Calcular caminho relativo para identificar arquivo único
+            relative_path = get_relative_path(file_path, valid_directories)
+            
+            if relative_path not in existing:
+                pending_files.append({
+                    'filename': relative_path,
+                    'full_path': str(file_path),
+                    'size': file_path.stat().st_size
+                })
         
         return jsonify({
             "pending_count": len(pending_files),
             "pending_files": pending_files[:50],  # Primeiros 50
-            "total_existing": len(existing)
+            "total_existing": len(existing),
+            "directories_scanned": valid_directories
         }), 200
         
     except Exception as e:

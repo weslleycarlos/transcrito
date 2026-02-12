@@ -35,6 +35,17 @@ if ! python3 -m pip show flask &> /dev/null; then
     fi
     echo "[OK] Dependências instaladas!"
     echo ""
+else
+    if ! python3 -m pip show waitress &> /dev/null; then
+        echo "[INFO] Atualizando dependências (waitress)..."
+        pip install -r requirements.txt
+        if [ $? -ne 0 ]; then
+            echo "[ERRO] Erro ao instalar dependências!"
+            exit 1
+        fi
+        echo "[OK] Dependências atualizadas!"
+        echo ""
+    fi
 fi
 
 # Iniciar a aplicação
@@ -42,10 +53,10 @@ echo "[INFO] Iniciando servidor..."
 echo ""
 echo "========================================"
 echo "  Servidor rodando em:"
-echo "  http://localhost:5000"
+echo "  http://localhost:8000"
 echo "========================================"
 echo ""
 echo "Pressione CTRL+C para parar"
 echo ""
 
-python3 run.py
+python3 run_prod.py

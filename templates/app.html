@@ -51,15 +51,17 @@
         </div>
     </div>
 
-    <!-- Modal: Novo Projeto -->
+    <!-- Modal: Novo/Editar Projeto -->
     <div id="newProjectModal" class="modal d-none">
         <div class="modal-content" style="max-width: 520px;">
             <div class="modal-header">
-                <h2 class="modal-title">Novo Projeto</h2>
+                <h2 class="modal-title" id="projectModalTitle">Novo Projeto</h2>
                 <button class="modal-close closeModal">&times;</button>
             </div>
             <div class="modal-body">
                 <form id="newProjectForm">
+                    <input type="hidden" id="projectId">
+                    
                     <div class="form-group">
                         <label for="projectName">Nome do Projeto</label>
                         <input type="text" id="projectName" class="form-input" required>
@@ -71,17 +73,26 @@
                     </div>
 
                     <div class="form-group">
-                        <label for="projectDirectory">Diretório de Áudios</label>
+                        <label for="projectDirectory">Diretório de Áudios Principal</label>
                         <input type="text" id="projectDirectory" class="form-input" required
                                placeholder="C:\Projetos\Audios">
                         <small style="color: var(--gray-600); font-size: 0.8125rem;">
-                            Caminho absoluto onde estão os arquivos de áudio
+                            Caminho absoluto - será escaneado recursivamente (incluindo subpastas)
+                        </small>
+                    </div>
+
+                    <div class="form-group">
+                        <label>Diretórios Adicionais (opcional)</label>
+                        <div id="additionalDirectoriesContainer"></div>
+                        <button type="button" class="btn btn-ghost" onclick="addDirectoryField()" style="margin-top: 8px;">+ Adicionar Pasta</button>
+                        <small style="color: var(--gray-600); font-size: 0.8125rem; display: block; margin-top: 4px;">
+                            Adicione outras pastas para escanear em conjunto
                         </small>
                     </div>
 
                     <div class="modal-footer">
                         <button type="button" class="btn btn-secondary closeModal">Cancelar</button>
-                        <button type="submit" class="btn btn-primary">Criar Projeto</button>
+                        <button type="submit" class="btn btn-primary" id="submitProjectBtn">Criar Projeto</button>
                     </div>
                 </form>
             </div>
@@ -129,6 +140,30 @@
             </div>
             <div class="modal-body">
                 <div id="systemInfo"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal: Upload com Progresso em Tempo Real -->
+    <div id="uploadProgressModal" class="modal d-none">
+        <div class="modal-content" style="max-width: 500px;">
+            <div class="modal-header">
+                <h2 class="modal-title">Upload de Arquivo</h2>
+                <span id="uploadFileName" style="font-size: 0.9rem; color: var(--gray-600);\"></span>
+                <button class="modal-close closeModal" id="closeUploadBtn" onclick="closeUploadModal()">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div class="progress-wrapper">
+                    <div class="progress-status" id="uploadStatus">Preparando...</div>
+                    <div class="progress-bar" style="margin: 20px 0;">
+                        <div class="progress-fill" id="uploadProgressBar" style="width: 0%;"></div>
+                    </div>
+                    <div class="progress-details">
+                        <div style="margin-bottom: 8px;">Upload: <span id="uploadPercent">0</span>%</div>
+                        <div id="uploadSpeed" style="margin-bottom: 4px;"></div>
+                        <div id="uploadETA"></div>
+                    </div>
+                </div>
             </div>
         </div>
     </div>

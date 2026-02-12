@@ -21,6 +21,21 @@ class AudioTranscriber:
         """Inicializa o transcriber com detecção automática de hardware"""
         self.device = self._detect_device()
         logger.info(f"Dispositivo selecionado: {self.device}")
+
+        # Ajustes de performance
+        torch_threads = int(os.environ.get("TORCH_NUM_THREADS", "4"))
+        try:
+            torch.set_num_threads(torch_threads)
+            logger.info(f"Torch threads: {torch_threads}")
+        except Exception as e:
+            logger.warning(f"Nao foi possivel configurar torch threads: {e}")
+
+        if self.device == "cuda":
+            try:
+                torch.backends.cudnn.benchmark = True
+                logger.info("cuDNN benchmark habilitado")
+            except Exception as e:
+                logger.warning(f"Nao foi possivel habilitar cuDNN benchmark: {e}")
         
         # Modelos serão carregados sob demanda
         self.model_fast = None
@@ -30,6 +45,15 @@ class AudioTranscriber:
         
         # Cache de informações
         self._gpu_info_logged = False
+
+        # Warmup opcional do modelo rapido
+        warmup_enabled = os.environ.get("WHISPER_WARMUP", "true").lower() == "true"
+        if warmup_enabled:
+            try:
+                self._get_model(high_quality=False)
+                logger.info("Warmup do modelo rapido concluido")
+            except Exception as e:
+                logger.warning(f"Warmup do modelo rapido falhou: {e}")
     
     def _detect_device(self):
         """Detecta o melhor dispositivo disponível (CUDA > CPU)"""
@@ -78,20 +102,21 @@ class AudioTranscriber:
                 self._log_gpu_info()
             return self.model_fast, self.model_fast_name
 
-    def transcribe(self, file_path, high_quality=False):
+    def transcribe(self, file_path, high_quality=False, audio=None):
         """
         Transcreve um arquivo de áudio com otimização de hardware
         
         Args:
             file_path: Caminho do arquivo de áudio
             high_quality: Se True, usa modelo de qualidade (mais lento, mais preciso)
+            audio: Audio ja decodificado (numpy array), opcional
             
         Returns:
             dict com 'text', 'duration', 'language' e 'model_used'
         """
         try:
-            # Verifica se o arquivo existe
-            if not os.path.exists(file_path):
+            # Verifica se o arquivo existe (quando audio nao foi pre-carregado)
+            if audio is None and not os.path.exists(file_path):
                 raise FileNotFoundError(f"Arquivo não encontrado: {file_path}")
             
             # Seleciona modelo
@@ -127,11 +152,22 @@ class AudioTranscriber:
                 })
             
             # Transcrição
-            result = model.transcribe(str(file_path), **transcribe_options)
+            if audio is not None:
+                result = model.transcribe(audio, **transcribe_options)
+            else:
+                result = model.transcribe(str(file_path), **transcribe_options)
             
             text = result.get("text", "").strip()
             duration = result.get("duration", 0)
             language = result.get("language", "unknown")
+
+            if not duration or duration <= 0:
+                try:
+                    if audio is None:
+                        audio = whisper.load_audio(str(file_path))
+                    duration = len(audio) / 16000.0
+                except Exception:
+                    duration = 0
             
             logger.info(f"Transcrição concluída: {file_path} ({duration:.1f}s)")
             
@@ -172,6 +208,13 @@ class AudioTranscriber:
                     "Instale o ffmpeg e configure a variável FFMPEG_PATH ou adicione ao PATH do sistema."
                 )
             raise
+
+    def load_audio(self, file_path):
+        """Decodifica audio com ffmpeg para pre-carregar em CPU"""
+        if not os.path.exists(file_path):
+            raise FileNotFoundError(f"Arquivo não encontrado: {file_path}")
+
+        return whisper.load_audio(str(file_path))
     
     def unload_models(self):
         """Descarrega modelos da memória (útil para liberar RAM/VRAM)"""
@@ -208,5 +251,44 @@ class AudioTranscriber:
         return info
 
 
-# Instância global
-transcriber = AudioTranscriber()
+# Singleton lazy (evita carregar modelos no import)
+_transcriber_instance = None
+
+
+def get_transcriber():
+    global _transcriber_instance
+    if _transcriber_instance is None:
+        _transcriber_instance = AudioTranscriber()
+    return _transcriber_instance
+
+
+def transcribe_file_worker(file_path, high_quality=False):
+    """Worker para transcricao em processo separado"""
+    transcriber = get_transcriber()
+    return transcriber.transcribe(file_path, high_quality=high_quality)
+
+
+def get_max_parallel_workers(requested):
+    """Limita workers pelo VRAM disponivel (quando CUDA esta ativo)"""
+    try:
+        requested = int(requested)
+    except Exception:
+        requested = 1
+
+    if requested <= 1:
+        return 1
+
+    if not torch.cuda.is_available():
+        return 1
+
+    try:
+        per_worker_gb = float(os.environ.get("WHISPER_GPU_WORKER_VRAM_GB", "3.0"))
+    except Exception:
+        per_worker_gb = 3.0
+
+    try:
+        total_gb = torch.cuda.get_device_properties(0).total_memory / 1024**3
+        max_by_mem = max(1, int(total_gb // per_worker_gb))
+        return min(requested, max_by_mem)
+    except Exception:
+        return min(requested, 2)
