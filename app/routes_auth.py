@@ -67,34 +67,30 @@ def register():
         return jsonify({"error": "Erro ao criar usuário"}), 500
 
 
-@auth_bp.route('/login', methods=['POST'])
+@auth_bp.route('/login', methods=['POST', 'GET'])
 def login():
-    """Faz login e retorna token JWT"""
+    """Faz login automático do usuário padrão"""
     try:
-        data = request.get_json()
-        
-        username_or_email = data.get('username', '').strip()
-        password = data.get('password', '')
-        
-        if not username_or_email or not password:
-            return jsonify({"error": "Username/email e senha são obrigatórios"}), 400
-        
-        # Buscar por username ou email
-        user = User.query.filter(
-            (User.username == username_or_email) | 
-            (User.email == username_or_email.lower())
-        ).first()
-        
-        if not user or not user.check_password(password):
-            return jsonify({"error": "Credenciais inválidas"}), 401
-        
-        if not user.is_active:
-            return jsonify({"error": "Usuário inativo"}), 401
+        # Garantir que existe um usuário padrão (id=1)
+        user = db.session.get(User, 1)
+        if not user:
+            user = User.query.first()
+            
+        if not user:
+            # Criar usuário padrão se não existir nenhum
+            user = User(
+                username='admin',
+                email='admin@transcrito.local',
+                full_name='Usuário Transcrito'
+            )
+            user.set_password('admin123')
+            db.session.add(user)
+            db.session.commit()
         
         # Gerar token (identity deve ser string)
         access_token = create_access_token(identity=str(user.id))
         
-        logger.info(f"Login bem-sucedido: {user.username}")
+        logger.info(f"Login automático desktop: {user.username}")
         
         return jsonify({
             "access_token": access_token,
@@ -102,15 +98,17 @@ def login():
         }), 200
         
     except Exception as e:
-        logger.error(f"Erro no login: {str(e)}")
-        return jsonify({"error": "Erro ao fazer login"}), 500
+        logger.error(f"Erro no login automático: {str(e)}")
+        return jsonify({"error": "Erro ao fazer login automático"}), 500
 
 
-@auth_bp.route('/me', methods=['GET'])
-@jwt_required_custom
-def get_current_user_info(current_user):
-    """Retorna informações do usuário atual"""
-    return jsonify(current_user.to_dict()), 200
+@auth_bp.route('/me', methods=['GET', 'POST', 'OPTIONS'])
+def get_current_user_info():
+    """Retorna informações do usuário atual (sempre o padrão)"""
+    user = db.session.get(User, 1) or User.query.first()
+    if not user:
+        return jsonify({"error": "Usuário não encontrado"}), 404
+    return jsonify(user.to_dict()), 200
 
 
 @auth_bp.route('/change-password', methods=['POST'])

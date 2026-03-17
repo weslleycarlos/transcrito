@@ -8,25 +8,23 @@ from app.models import User, db
 
 
 def jwt_required_custom(fn):
-    """Decorator customizado que verifica JWT e carrega o usuário"""
+    """Decorator customizado que sempre usa o usuário padrão local"""
     @wraps(fn)
     def wrapper(*args, **kwargs):
-        verify_jwt_in_request()
-        current_user_id = int(get_jwt_identity())  # Converter de string para int
-        current_user = db.session.get(User, current_user_id)
+        # Sempre injeta o usuário ID 1 (padrão local)
+        current_user = db.session.get(User, 1)
         
-        if not current_user or not current_user.is_active:
-            return jsonify({"error": "Usuário não encontrado ou inativo"}), 401
+        # Se não existir, tenta criar ou pega o primeiro disponível
+        if not current_user:
+            current_user = User.query.first()
+            
+        if not current_user:
+            return jsonify({"error": "Nenhum usuário configurado no sistema"}), 401
         
         return fn(current_user, *args, **kwargs)
     return wrapper
 
 
 def get_current_user():
-    """Retorna o usuário atual baseado no JWT"""
-    try:
-        verify_jwt_in_request()
-        current_user_id = int(get_jwt_identity())  # Converter de string para int
-        return db.session.get(User, current_user_id)
-    except:
-        return None
+    """Retorna o usuário padrão local"""
+    return db.session.get(User, 1) or User.query.first()

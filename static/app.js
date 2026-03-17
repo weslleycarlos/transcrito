@@ -19,7 +19,8 @@ let transcriptionState = {
     minSize: '',
     maxSize: '',
     minDuration: '',
-    maxDuration: ''
+    maxDuration: '',
+    status: ''
 };
 
 const LOG_MAX_ENTRIES = 200;
@@ -32,24 +33,32 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 async function initApp() {
-    // Verificar autenticação
+    // Verificar se já temos token
     token = localStorage.getItem('token');
+    
+    // Auto-login para ambiente desktop
     if (!token) {
-        window.location.href = '/';
-        return;
+        try {
+            console.log('Iniciando auto-login desktop...');
+            const data = await fetch(`${API_BASE}/auth/login`, { method: 'POST' }).then(r => r.json());
+            if (data.access_token) {
+                token = data.access_token;
+                localStorage.setItem('token', token);
+            }
+        } catch (error) {
+            console.error('Falha no auto-login:', error);
+        }
     }
 
     // Carregar usuário
     try {
         currentUser = await apiRequest('/auth/me');
-        console.log('Usuário carregado:', currentUser);
-        updateUserInfo();
+        console.log('Modo Desktop Ativo');
         loadProjects();
+        loadHardwareSummary();
     } catch (error) {
-        console.error('Erro ao carregar usuário:', error);
-        console.error('Token:', token);
-        showToast('Sessão expirada. Faça login novamente.', 'error');
-        logout();
+        console.error('Erro ao inicializar:', error);
+        showToast('Erro de conexão com o servidor local.', 'error');
     }
 
     // Event listeners
@@ -85,6 +94,20 @@ function setupEventListeners() {
 
     // System info
     document.getElementById('systemInfoBtn').addEventListener('click', showSystemInfo);
+}
+
+async function loadHardwareSummary() {
+    try {
+        const info = await apiRequest('/utils/hardware-info');
+        const summary = document.getElementById('hardwareSummary');
+        if (info.gpu && info.gpu.vram_gb > 0) {
+            summary.textContent = `GPU: ${info.gpu.model} (${Math.round(info.gpu.vram_gb)}GB)`;
+        } else {
+            summary.textContent = `CPU Mode (${Math.round(info.ram_gb)}GB RAM)`;
+        }
+    } catch (e) {
+        console.error('Erro ao carregar summary de hardware');
+    }
 }
 
 // ========== API ==========
@@ -251,6 +274,13 @@ async function loadProjectContent() {
                     <option value="duration">Duração</option>
                     <option value="created_at">Data de processamento</option>
                 </select>
+                <select id="statusFilter" class="form-input">
+                    <option value="">Todos os status</option>
+                    <option value="completed">Concluídos</option>
+                    <option value="processing">Processando</option>
+                    <option value="error">Erros</option>
+                    <option value="pending">Pendentes</option>
+                </select>
                 <select id="orderSelect" class="form-input">
                     <option value="desc">Desc</option>
                     <option value="asc">Asc</option>
@@ -278,6 +308,7 @@ async function loadProjectContent() {
     // Filtros e busca
     document.getElementById('searchInput').addEventListener('input', debounce(handleSearch, 300));
     document.getElementById('sortSelect').addEventListener('change', handleFiltersChange);
+    document.getElementById('statusFilter').addEventListener('change', handleFiltersChange);
     document.getElementById('orderSelect').addEventListener('change', handleFiltersChange);
     document.getElementById('dateFrom').addEventListener('change', handleFiltersChange);
     document.getElementById('dateTo').addEventListener('change', handleFiltersChange);
@@ -306,6 +337,7 @@ function buildTranscriptionQueryParams() {
     if (transcriptionState.query) params.set('query', transcriptionState.query);
     if (transcriptionState.dateFrom) params.set('date_from', transcriptionState.dateFrom);
     if (transcriptionState.dateTo) params.set('date_to', transcriptionState.dateTo);
+    if (transcriptionState.status) params.set('status', transcriptionState.status);
     if (transcriptionState.minSize) params.set('min_size', Math.round(parseFloat(transcriptionState.minSize) * 1024 * 1024));
     if (transcriptionState.maxSize) params.set('max_size', Math.round(parseFloat(transcriptionState.maxSize) * 1024 * 1024));
     return params.toString();
@@ -383,6 +415,7 @@ async function handleSearch() {
 function handleFiltersChange() {
     transcriptionState.sort = document.getElementById('sortSelect').value;
     transcriptionState.order = document.getElementById('orderSelect').value;
+    transcriptionState.status = document.getElementById('statusFilter').value;
     transcriptionState.dateFrom = document.getElementById('dateFrom').value;
     transcriptionState.dateTo = document.getElementById('dateTo').value;
     transcriptionState.minSize = document.getElementById('minSize').value;
@@ -771,11 +804,24 @@ function addDirectoryField(value = '') {
     fieldDiv.style.cssText = 'display: flex; gap: 8px; margin-bottom: 8px;';
     
     fieldDiv.innerHTML = `
-        <input type="text" class="form-input additional-directory" placeholder="C:\\Outra\\Pasta" value="${escapeHtml(value)}" style="flex: 1;">
+        <input type="text" id="additional-dir-input-${id}" class="form-input additional-directory" placeholder="C:\\Outra\\Pasta" value="${escapeHtml(value)}" style="flex: 1;">
+        <button type="button" class="btn btn-secondary" onclick="browseFolder('additional-dir-input-${id}')">Procurar...</button>
         <button type="button" class="btn btn-danger" onclick="removeDirectoryField(${id})" title="Remover">❌</button>
     `;
     
     container.appendChild(fieldDiv);
+}
+
+async function browseFolder(inputId) {
+    try {
+        const data = await apiRequest('/utils/browse-folder');
+        if (data.path) {
+            document.getElementById(inputId).value = data.path;
+        }
+    } catch (error) {
+        console.error('Erro ao selecionar pasta:', error);
+        showToast('Erro ao abrir selecionador de pastas', 'error');
+    }
 }
 
 function removeDirectoryField(id) {

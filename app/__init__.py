@@ -5,7 +5,7 @@ from app.models import db, bcrypt
 from config import (
     SECRET_KEY, JWT_SECRET_KEY, JWT_ACCESS_TOKEN_EXPIRES,
     SQLALCHEMY_DATABASE_URI, SQLALCHEMY_TRACK_MODIFICATIONS,
-    SQLALCHEMY_ENGINE_OPTIONS, CORS_ORIGINS, DEBUG
+    SQLALCHEMY_ENGINE_OPTIONS, CORS_ORIGINS, DEBUG, BUNDLE_DIR
 )
 import logging
 
@@ -15,8 +15,8 @@ logger = logging.getLogger(__name__)
 def create_app():
     """Factory para criar a aplicação Flask"""
     app = Flask(__name__, 
-                template_folder='../templates',
-                static_folder='../static',
+                template_folder=str(BUNDLE_DIR / 'templates'),
+                static_folder=str(BUNDLE_DIR / 'static'),
                 static_url_path='/static')
     
     # Configurações
@@ -58,10 +58,11 @@ def create_app():
         return jsonify({"error": "Token revogado"}), 401
     
     # Registrar blueprints
-    from app.routes import api_bp, web_bp, auth_bp, projects_bp
+    from app.routes import api_bp, web_bp, auth_bp, projects_bp, utils_bp
     
     app.register_blueprint(auth_bp, url_prefix='/api/auth')
     app.register_blueprint(projects_bp, url_prefix='/api/projects')
+    app.register_blueprint(utils_bp, url_prefix='/api/utils')
     app.register_blueprint(api_bp, url_prefix='/api')
     app.register_blueprint(web_bp)
     

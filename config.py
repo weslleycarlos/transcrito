@@ -1,7 +1,9 @@
 import os
+import sys
 import shutil
 from pathlib import Path
 from dotenv import load_dotenv
+from hardware_optimizer import HardwareOptimizer
 
 # Carregar variáveis de ambiente
 load_dotenv()
@@ -12,6 +14,11 @@ BASE_DIR = Path(__file__).resolve().parent
 # Ambiente
 ENV = os.environ.get('ENV', 'development')
 IS_PRODUCTION = ENV == 'production'
+
+# PyInstaller support
+IS_FROZEN = getattr(sys, 'frozen', False)
+BUNDLE_DIR = Path(getattr(sys, '_MEIPASS', BASE_DIR))
+EXE_DIR = Path(sys.executable).parent if IS_FROZEN else BASE_DIR
 
 # Configurações Flask
 DEBUG = os.environ.get('DEBUG', 'True').lower() == 'true' and not IS_PRODUCTION
@@ -26,8 +33,9 @@ JWT_ACCESS_TOKEN_EXPIRES = 24 * 60 * 60  # 24 horas
 # Database - SQLite (dev) ou PostgreSQL (prod)
 DATABASE_URL = os.environ.get('DATABASE_URL', '')
 if not DATABASE_URL:
-    # SQLite para desenvolvimento
-    SQLALCHEMY_DATABASE_URI = f'sqlite:///{BASE_DIR / "transcriptions.db"}'
+    # SQLite para desenvolvimento - Se estiver no EXE, usa a pasta do EXE
+    db_path = EXE_DIR / "transcriptions.db"
+    SQLALCHEMY_DATABASE_URI = f'sqlite:///{db_path}'
 else:
     # PostgreSQL para produção
     SQLALCHEMY_DATABASE_URI = DATABASE_URL
@@ -42,12 +50,19 @@ SQLALCHEMY_ENGINE_OPTIONS = {
 AUDIO_DIR = BASE_DIR / "audios"
 AUDIO_DIR.mkdir(exist_ok=True)
 
-# Whisper - Modelos (upgraded)
+# Whisper - Auto-otimização
+rec = HardwareOptimizer.recommend_settings()
+
 # tiny = mais rápido | base = rápido | small = equilibrado | medium = qualidade | large = melhor qualidade
-WHISPER_MODEL_FAST = os.environ.get('WHISPER_MODEL_FAST', 'small')  # Upgraded: tiny -> small
-WHISPER_MODEL_QUALITY = os.environ.get('WHISPER_MODEL_QUALITY', 'medium')  # Upgraded: small -> medium
-WHISPER_DEVICE = os.environ.get('WHISPER_DEVICE', 'auto')  # auto, cpu, cuda
+WHISPER_MODEL_FAST = os.environ.get('WHISPER_MODEL_FAST', rec['fast_model'])
+WHISPER_MODEL_QUALITY = os.environ.get('WHISPER_MODEL_QUALITY', rec['quality_model'])
+WHISPER_DEVICE = os.environ.get('WHISPER_DEVICE', rec['device'])
 SUPPORTED_FORMATS = [".opus", ".mp4a", ".mpga", ".mp3", ".wav", ".m4a", ".ogg", ".webm"]
+
+# Pasta para modelos (dentro do EXE_DIR para persistência)
+MODELS_DIR = EXE_DIR / "models"
+MODELS_DIR.mkdir(exist_ok=True)
+os.environ["WHISPER_CACHE_DIR"] = str(MODELS_DIR)
 
 # FFmpeg - Auto-detect ou caminho personalizado
 FFMPEG_PATH = os.environ.get('FFMPEG_PATH', '')
@@ -56,6 +71,10 @@ if not FFMPEG_PATH:
     detected = shutil.which('ffmpeg')
     if detected:
         FFMPEG_PATH = detected
+    elif os.path.exists(EXE_DIR / "ffmpeg.exe"):
+        FFMPEG_PATH = str(EXE_DIR / "ffmpeg.exe")
+    elif os.path.exists(EXE_DIR / "ffmpeg" / "bin" / "ffmpeg.exe"):
+        FFMPEG_PATH = str(EXE_DIR / "ffmpeg" / "bin" / "ffmpeg.exe")
     elif os.path.exists(r"C:\ffmpeg\bin\ffmpeg.exe"):
         FFMPEG_PATH = r"C:\ffmpeg\bin\ffmpeg.exe"
 

@@ -274,6 +274,7 @@ def get_project_transcriptions(current_user, project_id):
         max_size = request.args.get('max_size')
         min_duration = request.args.get('min_duration')
         max_duration = request.args.get('max_duration')
+        status = request.args.get('status')
 
         q = Transcription.query.filter_by(project_id=project.id)
 
@@ -282,6 +283,9 @@ def get_project_transcriptions(current_user, project_id):
                 (Transcription.text.like(f'%{query}%')) |
                 (Transcription.original_filename.like(f'%{query}%'))
             )
+
+        if status:
+            q = q.filter(Transcription.status == status)
 
         if date_from:
             try:

@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Sistema de Transcrição - Painel</title>
+    <title>Transcrito - Sistema Inteligente de Transcrição</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body>
@@ -12,13 +12,12 @@
         <nav class="navbar">
             <div class="navbar-brand">
                 <span class="navbar-brand-icon">🎙️</span>
-                <span>Transcritor Pericial</span>
+                <span class="brand-text">Transcrito</span>
             </div>
             <div class="navbar-actions">
-                <button class="btn btn-ghost" id="systemInfoBtn" title="Informações do Sistema">ℹ️</button>
-                <div class="user-menu" id="userMenu">
-                    <div class="user-avatar" id="userAvatar">U</div>
-                    <span id="userName">Usuário</span>
+                <div class="system-status-pill" id="systemInfoBtn">
+                    <span class="status-dot"></span>
+                    <span id="hardwareSummary">Detectando hardware...</span>
                 </div>
             </div>
         </nav>
@@ -74,8 +73,11 @@
 
                     <div class="form-group">
                         <label for="projectDirectory">Diretório de Áudios Principal</label>
-                        <input type="text" id="projectDirectory" class="form-input" required
-                               placeholder="C:\Projetos\Audios">
+                        <div style="display: flex; gap: 8px;">
+                            <input type="text" id="projectDirectory" class="form-input" required
+                                   placeholder="C:\Projetos\Audios" style="flex: 1;">
+                            <button type="button" class="btn btn-secondary" onclick="browseFolder('projectDirectory')">Procurar...</button>
+                        </div>
                         <small style="color: var(--gray-600); font-size: 0.8125rem;">
                             Caminho absoluto - será escaneado recursivamente (incluindo subpastas)
                         </small>

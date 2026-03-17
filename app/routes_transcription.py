@@ -281,8 +281,11 @@ def upload_file(current_user, project_id):
         
         file.save(str(file_path))
         file_size = os.path.getsize(file_path)
-        file_mtime = os.path.getmtime(file_path)
-        file_date = datetime.fromtimestamp(file_mtime)
+        # No Windows, st_ctime é a data de criação. Usamos a menor entre mtime e ctime.
+        stat = file_path.stat()
+        file_mtime = stat.st_mtime
+        file_ctime = getattr(stat, 'st_ctime', file_mtime)
+        file_date = datetime.fromtimestamp(min(file_mtime, file_ctime))
         
         # Validar tamanho
         if file_size > MAX_FILE_SIZE:
@@ -442,8 +445,11 @@ def batch_transcribe_stream(current_user, project_id):
 
                     try:
                         file_size = file_path.stat().st_size
-                        file_mtime = file_path.stat().st_mtime
-                        file_date = datetime.fromtimestamp(file_mtime)
+                        # No Windows, st_ctime é a data de criação. Usamos a menor entre mtime e ctime.
+                        stat = file_path.stat()
+                        file_mtime = stat.st_mtime
+                        file_ctime = getattr(stat, 'st_ctime', file_mtime)
+                        file_date = datetime.fromtimestamp(min(file_mtime, file_ctime))
 
                         transcription = Transcription(
                             filename=relative_path,
@@ -543,8 +549,11 @@ def batch_transcribe_stream(current_user, project_id):
                             try:
                                 audio = transcriber.load_audio(file_path)
                                 file_size = file_path.stat().st_size
-                                file_mtime = file_path.stat().st_mtime
-                                file_date = datetime.fromtimestamp(file_mtime)
+                                # No Windows, st_ctime é a data de criação. Usamos a menor entre mtime e ctime.
+                                stat = file_path.stat()
+                                file_mtime = stat.st_mtime
+                                file_ctime = getattr(stat, 'st_ctime', file_mtime)
+                                file_date = datetime.fromtimestamp(min(file_mtime, file_ctime))
 
                                 transcription = Transcription(
                                     filename=relative_path,
@@ -607,8 +616,11 @@ def batch_transcribe_stream(current_user, project_id):
                             break
                         relative_path = get_relative_path(file_path, valid_directories)
                         file_size = file_path.stat().st_size
-                        file_mtime = file_path.stat().st_mtime
-                        file_date = datetime.fromtimestamp(file_mtime)
+                        # No Windows, st_ctime é a data de criação. Usamos a menor entre mtime e ctime.
+                        stat = file_path.stat()
+                        file_mtime = stat.st_mtime
+                        file_ctime = getattr(stat, 'st_ctime', file_mtime)
+                        file_date = datetime.fromtimestamp(min(file_mtime, file_ctime))
 
                         transcription = Transcription(
                             filename=relative_path,

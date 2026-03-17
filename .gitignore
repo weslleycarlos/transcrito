@@ -135,6 +135,7 @@ ehthumbs_vista.db
 Desktop.ini
 $RECYCLE.BIN/
 *.lnk
+ffmpeg.exe
 
 # Linux
 .directory

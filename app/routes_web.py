@@ -8,8 +8,8 @@ web_bp = Blueprint('web', __name__)
 
 @web_bp.route('/')
 def index():
-    """Página principal - Login/Dashboard"""
-    return render_template('index.html')
+    """Página principal - Redireciona para o app diretamente"""
+    return render_template('app.html')
 
 
 @web_bp.route('/app')
