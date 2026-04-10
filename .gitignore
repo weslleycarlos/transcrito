@@ -34,7 +34,8 @@ MANIFEST
 
 # PyInstaller
 *.manifest
-*.spec
+# Ignorar specs gerados automaticamente pelo PyInstaller, mas manter o customizado
+!portable_build.spec
 
 # Testes
 .pytest_cache/
@@ -68,8 +69,6 @@ media/*
 
 # Manter estrutura de diretórios
 !audios/.gitkeep
-!uploads/.gitkeep
-!media/.gitkeep
 
 # ==================== Modelos de IA ====================
 # Cache de modelos do Whisper
@@ -78,6 +77,10 @@ media/*
 models/
 .cache/
 ~/.cache/whisper/
+
+# ==================== Configuração do Usuário ====================
+# JSON de configuração gerado em runtime (modelos escolhidos pelo usuário)
+transcrito_config.json
 
 # ==================== Configuração Sensível ====================
 # Variáveis de ambiente
@@ -146,6 +149,7 @@ ffmpeg.exe
 *.log
 logs/
 *.log.*
+transcrito.log
 
 # Temporários
 *.tmp

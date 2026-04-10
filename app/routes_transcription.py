@@ -6,7 +6,7 @@ from pathlib import Path
 from werkzeug.utils import secure_filename
 from datetime import datetime
 from urllib.parse import unquote
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import queue
 import threading
 import os
@@ -16,7 +16,7 @@ import json
 from config import SUPPORTED_FORMATS, MAX_FILE_SIZE
 from app.models import db, Project, Transcription
 from app.auth import jwt_required_custom
-from app.transcriber import get_transcriber, transcribe_file_worker, get_max_parallel_workers
+from app.transcriber import get_transcriber, transcribe_file_worker, get_max_parallel_workers, is_model_ready
 from app.routes_projects import get_relative_path
 
 
@@ -70,6 +70,39 @@ def get_transcription(current_user, transcription_id):
         
     except Exception as e:
         logger.error(f"Erro ao obter transcrição: {str(e)}")
+        return jsonify({"error": str(e)}), 500
+
+
+@api_bp.route('/transcriptions/<int:transcription_id>/export', methods=['GET'])
+@jwt_required_custom
+def export_transcription(current_user, transcription_id):
+    """Exporta o texto da transcrição como arquivo .txt para download"""
+    from io import BytesIO
+    try:
+        transcription = Transcription.query.join(Project).filter(
+            Transcription.id == transcription_id,
+            Project.user_id == current_user.id,
+            Project.is_active == True
+        ).first()
+
+        if not transcription:
+            return jsonify({"error": "Transcrição não encontrada"}), 404
+        if not transcription.text:
+            return jsonify({"error": "Transcrição sem texto"}), 404
+
+        base_name = transcription.original_filename or transcription.filename or f"transcricao_{transcription_id}"
+        txt_name = base_name.rsplit('.', 1)[0] + '.txt' if '.' in base_name else base_name + '.txt'
+
+        buf = BytesIO(transcription.text.encode('utf-8'))
+        buf.seek(0)
+        return send_file(
+            buf,
+            mimetype='text/plain; charset=utf-8',
+            as_attachment=True,
+            download_name=txt_name,
+        )
+    except Exception as e:
+        logger.error(f"Erro ao exportar transcrição {transcription_id}: {e}")
         return jsonify({"error": str(e)}), 500
 
 
@@ -375,6 +408,13 @@ def batch_transcribe_stream(current_user, project_id):
                 "message": f"Modo: {mode} | Workers: {workers}"
             })
 
+            # Avisa se o modelo precisa ser carregado ou baixado pela primeira vez
+            if not is_model_ready():
+                _emit_event(queue_ref, {
+                    "type": "model_loading",
+                    "message": "Carregando modelo de IA... Na primeira execução pode levar alguns minutos para baixar o modelo Whisper."
+                })
+
             counts_lock = threading.Lock()
 
             def update_counts(is_error=False):
@@ -516,7 +556,7 @@ def batch_transcribe_stream(current_user, project_id):
                     local_files = []
                     pool_files = pending_files
 
-                executor = ProcessPoolExecutor(max_workers=pool_workers)
+                executor = ThreadPoolExecutor(max_workers=pool_workers)
                 with batch_jobs_lock:
                     job = batch_jobs.get(job_key)
                     if job is not None:

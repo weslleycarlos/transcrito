@@ -26,6 +26,95 @@ let transcriptionState = {
 const LOG_MAX_ENTRIES = 200;
 let logBuffer = [];
 let logFlushTimer = null;
+let lastTranscriptionRefresh = 0;
+const REFRESH_THROTTLE_MS = 10000;
+
+const STATUS_LABELS = {
+    'completed':  'Concluído',
+    'processing': 'Processando',
+    'error':      'Erro',
+    'pending':    'Pendente',
+};
+function statusLabel(s) { return STATUS_LABELS[s] || s; }
+
+const WHISPER_MODELS = [
+    { id: 'tiny',   name: 'tiny',   speed: 'Muito rápido (~10×)', desc: 'Básica — ideal para testes',   vram: '~1 GB' },
+    { id: 'base',   name: 'base',   speed: 'Rápido (~7×)',        desc: 'Boa qualidade geral',          vram: '~1 GB', recommended: true },
+    { id: 'small',  name: 'small',  speed: 'Equilibrado (~4×)',   desc: 'Equilibrado',                  vram: '~2 GB' },
+    { id: 'medium', name: 'medium', speed: 'Moderado (~2×)',      desc: 'Excelente precisão',           vram: '~5 GB' },
+    { id: 'large',  name: 'large',  speed: 'Lento (1×)',          desc: 'Qualidade máxima',             vram: '~10 GB' },
+];
+
+// ========== Model Selection ==========
+function renderModelOptions(containerId, selectedModel, groupName) {
+    const container = document.getElementById(containerId);
+    if (!container) return;
+    container.innerHTML = WHISPER_MODELS.map(m => `
+        <label class="model-option${m.id === selectedModel ? ' selected' : ''}">
+            <input type="radio" name="${groupName}" value="${m.id}" ${m.id === selectedModel ? 'checked' : ''} style="display:none">
+            <div class="model-option-name">${m.name}${m.recommended ? ' <span class="model-option-badge">Recomendado</span>' : ''}</div>
+            <div class="model-option-speed">${m.speed}</div>
+            <small>${m.desc} — VRAM: ${m.vram}</small>
+        </label>
+    `).join('');
+    container.querySelectorAll('.model-option').forEach(card => {
+        card.addEventListener('click', () => {
+            container.querySelectorAll('.model-option').forEach(c => c.classList.remove('selected'));
+            card.classList.add('selected');
+            card.querySelector('input[type=radio]').checked = true;
+        });
+    });
+}
+
+async function checkFirstRun() {
+    try {
+        const cfg = await apiRequest('/utils/config');
+        if (cfg.first_run) {
+            renderModelOptions('modelFastOptions',    cfg.recommended_fast,    'setup_fast');
+            renderModelOptions('modelQualityOptions', cfg.recommended_quality, 'setup_quality');
+            document.getElementById('setupModal').classList.remove('d-none');
+        }
+    } catch (e) {
+        console.error('Erro ao verificar first-run:', e);
+    }
+}
+
+async function saveSetupConfig() {
+    const fastInput    = document.querySelector('#modelFastOptions input[type=radio]:checked');
+    const qualityInput = document.querySelector('#modelQualityOptions input[type=radio]:checked');
+    if (!fastInput || !qualityInput) {
+        showToast('Selecione um modelo para cada modo.', 'error');
+        return;
+    }
+    try {
+        await apiRequest('/utils/config', {
+            method: 'POST',
+            body: JSON.stringify({ model_fast: fastInput.value, model_quality: qualityInput.value, setup_done: true })
+        });
+        document.getElementById('setupModal').classList.add('d-none');
+        showToast('Configuração salva com sucesso!', 'success');
+    } catch (e) {
+        showToast('Erro ao salvar configuração: ' + e.message, 'error');
+    }
+}
+
+async function saveSysConfig() {
+    const fastInput    = document.querySelector('#sysModelFastOptions input[type=radio]:checked');
+    const qualityInput = document.querySelector('#sysModelQualityOptions input[type=radio]:checked');
+    if (!fastInput || !qualityInput) {
+        showToast('Selecione um modelo para cada modo.', 'error');
+        return;
+    }
+    try {
+        await apiRequest('/utils/config', {
+            method: 'POST',
+            body: JSON.stringify({ model_fast: fastInput.value, model_quality: qualityInput.value })
+        });
+        showToast('Modelos atualizados com sucesso!', 'success');
+    } catch (e) {
+        showToast('Erro ao atualizar modelos: ' + e.message, 'error');
+    }
+}
 
 // ========== Inicialização ==========
 document.addEventListener('DOMContentLoaded', () => {
@@ -56,6 +145,7 @@ async function initApp() {
         console.log('Modo Desktop Ativo');
         loadProjects();
         loadHardwareSummary();
+        checkFirstRun();
     } catch (error) {
         console.error('Erro ao inicializar:', error);
         showToast('Erro de conexão com o servidor local.', 'error');
@@ -94,6 +184,11 @@ function setupEventListeners() {
 
     // System info
     document.getElementById('systemInfoBtn').addEventListener('click', showSystemInfo);
+
+    // Help modal
+    document.getElementById('helpBtn').addEventListener('click', () => {
+        document.getElementById('helpModal').classList.remove('d-none');
+    });
 }
 
 async function loadHardwareSummary() {
@@ -186,10 +281,17 @@ function renderProjects(projects) {
 }
 
 async function selectProject(projectId) {
+    if (eventSource) {
+        eventSource.close();
+        eventSource = null;
+    }
     try {
         const project = await apiRequest(`/projects/${projectId}`);
         currentProject = project;
-        renderProjects(await apiRequest('/projects/?include_stats=true'));
+        // Update active class without re-fetching all projects
+        document.querySelectorAll('.project-item').forEach(el => {
+            el.classList.toggle('active', el.getAttribute('onclick') === `selectProject(${projectId})`);
+        });
         loadProjectContent();
     } catch (error) {
         showToast('Erro ao carregar projeto', 'error');
@@ -368,7 +470,7 @@ function renderTranscriptions(response) {
         <div class="transcription-item" onclick="showTranscriptionDetails(${t.id})">
             <div class="transcription-header">
                 <div class="transcription-filename">${escapeHtml(t.original_filename)}</div>
-                <span class="badge badge-${t.status}">${t.status}</span>
+                <span class="badge badge-${t.status}">${statusLabel(t.status)}</span>
             </div>
             <div class="transcription-meta">
                 <span>💾 ${formatFileSize(t.file_size)}</span>
@@ -434,7 +536,7 @@ async function showTranscriptionDetails(transcriptionId) {
             <p><strong>Arquivo:</strong> ${escapeHtml(t.filename)}</p>
             <p><strong>Tamanho:</strong> ${formatFileSize(t.file_size)}</p>
             <p><strong>Duração:</strong> ${formatDuration(t.duration)}</p>
-            <p><strong>Status:</strong> <span class="badge badge-${t.status}">${t.status}</span></p>
+            <p><strong>Status:</strong> <span class="badge badge-${t.status}">${statusLabel(t.status)}</span></p>
             <p><strong>Modelo:</strong> ${t.model_used || 'N/A'}</p>
             <p><strong>Data do Arquivo:</strong> ${formatDate(t.file_date || t.created_at)}</p>
         `;
@@ -451,12 +553,23 @@ async function showTranscriptionDetails(transcriptionId) {
         };
 
         document.getElementById('downloadTextBtn').onclick = () => {
-            const blob = new Blob([t.text], { type: 'text/plain' });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = t.original_filename.replace(/\.[^/.]+$/, '.txt');
-            a.click();
+            const dlFilename = t.original_filename.replace(/\.[^/.]+$/, '.txt');
+            if (window.pywebview && window.pywebview.api) {
+                window.pywebview.api.export_txt(t.text || '', dlFilename)
+                    .then(res => {
+                        if (res && res.ok) showToast('Arquivo salvo: ' + res.path, 'success');
+                        else if (res && !res.ok) showToast('Download cancelado', 'info');
+                    })
+                    .catch(() => showToast('Erro ao salvar arquivo', 'error'));
+            } else {
+                // Fallback para ambiente de browser (dev)
+                const blob = new Blob([t.text || ''], { type: 'text/plain;charset=utf-8' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url; a.download = dlFilename;
+                document.body.appendChild(a); a.click(); document.body.removeChild(a);
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+            }
         };
 
         document.getElementById('retranscribeBtn').onclick = () => retranscribe(transcriptionId);
@@ -668,7 +781,9 @@ function handleSSEMessage(data) {
             addLogEntry(`Iniciando processamento de ${data.total} arquivos...`);
             break;
         
-        case 'processing':
+        case 'processing': {
+            const mlEl = document.getElementById('modelLoadingStatus');
+            if (mlEl) mlEl.style.display = 'none';
             if (typeof data.submitted === 'number') {
                 document.getElementById('progressCurrent').textContent = data.submitted;
                 document.getElementById('progressQueued').textContent = `Enfileirados: ${data.submitted}`;
@@ -681,6 +796,7 @@ function handleSSEMessage(data) {
             }
             addLogEntry(`Em fila: ${data.filename}`);
             break;
+        }
         
         case 'success':
             if (typeof data.completed === 'number') {
@@ -696,7 +812,11 @@ function handleSSEMessage(data) {
                 document.getElementById('progressCurrent').textContent = data.current;
             }
             addLogEntry(`✓ ${data.filename}`);
-            if (data.current % 5 === 0) loadTranscriptions();
+            const now = Date.now();
+            if (now - lastTranscriptionRefresh > REFRESH_THROTTLE_MS) {
+                lastTranscriptionRefresh = now;
+                loadTranscriptions();
+            }
             break;
         
         case 'error_file':
@@ -711,6 +831,14 @@ function handleSSEMessage(data) {
             }
             addLogEntry(`✗ ${data.filename}: ${data.error}`);
             break;
+
+        case 'model_loading': {
+            const mlEl = document.getElementById('modelLoadingStatus');
+            if (mlEl) { mlEl.textContent = `⏳ ${data.message}`; mlEl.style.display = 'block'; }
+            document.getElementById('progressPercent').textContent = 'Aguardando...';
+            addLogEntry(`⏳ ${data.message}`);
+            break;
+        }
 
         case 'info':
             if (data.message && data.message.includes('Workers:')) {
@@ -729,8 +857,10 @@ function handleSSEMessage(data) {
             eventSource.close();
             addLogEntry(`✓ Concluído! ${data.processed} processados, ${data.errors} erros`);
             showToast(`Processamento concluído: ${data.processed} arquivos`, 'success');
-            loadTranscriptions();
-            loadProjectStats();
+            setTimeout(() => {
+                loadTranscriptions();
+                loadProjectStats();
+            }, 600);
             setTimeout(() => {
                 document.getElementById('progressSection').classList.add('d-none');
             }, 3000);
@@ -939,16 +1069,17 @@ async function clearProjectTranscriptions() {
     
     try {
         showToast('Limpando transcrições...', 'info');
-        const transcriptions = await apiRequest(`/projects/${currentProject.id}/transcriptions`);
+        const response = await apiRequest(`/projects/${currentProject.id}/transcriptions`);
+        const transcriptions = Array.isArray(response) ? response : response.items || [];
         
+        const batchSize = 10;
         let deleted = 0;
-        for (const t of transcriptions) {
-            try {
-                await apiRequest(`/transcriptions/${t.id}`, { method: 'DELETE' });
-                deleted++;
-            } catch (error) {
-                console.error(`Erro ao deletar transcrição ${t.id}:`, error);
-            }
+        for (let i = 0; i < transcriptions.length; i += batchSize) {
+            const batch = transcriptions.slice(i, i + batchSize);
+            const results = await Promise.allSettled(
+                batch.map(t => apiRequest(`/transcriptions/${t.id}`, { method: 'DELETE' }))
+            );
+            deleted += results.filter(r => r.status === 'fulfilled').length;
         }
         
         showToast(`${deleted} transcrições deletadas!`, 'success');
@@ -962,7 +1093,10 @@ async function clearProjectTranscriptions() {
 // ========== System Info ==========
 async function showSystemInfo() {
     try {
-        const info = await apiRequest('/system/info');
+        const [info, cfg] = await Promise.all([
+            apiRequest('/system/info'),
+            apiRequest('/utils/config')
+        ]);
         
         document.getElementById('systemInfo').innerHTML = `
             <div class="card">
@@ -973,6 +1107,9 @@ async function showSystemInfo() {
                 ${info.gpu_memory_total ? `<p><strong>Memória GPU:</strong> ${info.gpu_memory_total}</p>` : ''}
             </div>
         `;
+
+        renderModelOptions('sysModelFastOptions',    cfg.model_fast,    'sys_fast');
+        renderModelOptions('sysModelQualityOptions', cfg.model_quality, 'sys_quality');
         
         document.getElementById('systemInfoModal').classList.remove('d-none');
     } catch (error) {

@@ -11,13 +11,14 @@
         <!-- Navbar -->
         <nav class="navbar">
             <div class="navbar-brand">
-                <span class="navbar-brand-icon">🎙️</span>
-                <span class="brand-text">Transcrito</span>
+                <span class="brand-text">Transcri<span class="brand-accent">to</span></span>
             </div>
             <div class="navbar-actions">
-                <div class="system-status-pill" id="systemInfoBtn">
+                <button class="btn btn-ghost" id="helpBtn" title="Ajuda" style="font-size: 1.1rem;" onclick="document.getElementById('helpModal').classList.remove('d-none')">?</button>
+                <div class="system-status-pill" id="systemInfoBtn" onclick="showSystemInfo()">
                     <span class="status-dot"></span>
                     <span id="hardwareSummary">Detectando hardware...</span>
+                    <span style="font-size:0.85rem; opacity:0.7;">⚙️</span>
                 </div>
             </div>
         </nav>
@@ -142,6 +143,20 @@
             </div>
             <div class="modal-body">
                 <div id="systemInfo"></div>
+                <div style="margin-top: 20px;">
+                    <h4 style="margin-bottom: 12px;">Configuração de Modelos</h4>
+                    <div class="form-group">
+                        <label>Modelo Rápido (lote)</label>
+                        <div id="sysModelFastOptions" class="model-option-grid"></div>
+                    </div>
+                    <div class="form-group" style="margin-top: 12px;">
+                        <label>Modelo de Qualidade (re-transcrever)</label>
+                        <div id="sysModelQualityOptions" class="model-option-grid"></div>
+                    </div>
+                    <div class="modal-footer" style="margin-top: 16px; padding: 0;">
+                        <button class="btn btn-primary" onclick="saveSysConfig()">Salvar Modelos</button>
+                    </div>
+                </div>
             </div>
         </div>
     </div>
@@ -166,6 +181,113 @@
                         <div id="uploadETA"></div>
                     </div>
                 </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal: Configuração Inicial (First Run) -->
+    <div id="setupModal" class="modal d-none">
+        <div class="modal-content" style="max-width: 620px;">
+            <div class="modal-header">
+                <h2 class="modal-title">Configuração Inicial</h2>
+            </div>
+            <div class="modal-body">
+                <p style="color: var(--gray-600); margin-bottom: 20px;">
+                    Bem-vindo ao <strong>Transcrito</strong>! Escolha os modelos Whisper que serão usados para transcrição.
+                    Você pode alterar isso depois em <em>Informações do Sistema</em>.
+                </p>
+
+                <div class="form-group">
+                    <label style="font-weight: 600;">Modelo Rápido <span style="color: var(--gray-500); font-weight: 400;">(usado na transcrição em lote)</span></label>
+                    <div id="modelFastOptions" class="model-option-grid"></div>
+                </div>
+
+                <div class="form-group" style="margin-top: 20px;">
+                    <label style="font-weight: 600;">Modelo de Qualidade <span style="color: var(--gray-500); font-weight: 400;">(usado em Re-transcrever)</span></label>
+                    <div id="modelQualityOptions" class="model-option-grid"></div>
+                </div>
+
+                <div style="background: var(--gray-100); border-radius: 6px; padding: 12px 16px; margin-top: 16px; font-size: 0.875rem; color: var(--gray-600);">
+                    Os modelos são baixados automaticamente na primeira vez que forem usados e ficam salvos em <code>.\models\whisper\</code>.
+                </div>
+
+                <div class="modal-footer" style="margin-top: 20px;">
+                    <button class="btn btn-primary" onclick="saveSetupConfig()">Confirmar e Iniciar</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal: Ajuda -->
+    <div id="helpModal" class="modal d-none">
+        <div class="modal-content" style="max-width: 700px; max-height: 88vh; display: flex; flex-direction: column;">
+            <div class="modal-header">
+                <h2 class="modal-title">Como usar o Transcrito</h2>
+                <button class="modal-close closeModal">&times;</button>
+            </div>
+            <div class="modal-body" style="overflow-y: auto; flex: 1;">
+
+                <div class="help-section">
+                    <h3>O que é o Transcrito?</h3>
+                    <p>O Transcrito é um sistema local de transcrição de áudio usando inteligência artificial (Whisper da OpenAI). Todo o processamento acontece no seu computador — nenhum arquivo é enviado para a internet.</p>
+                </div>
+
+                <div class="help-section">
+                    <h3>1. Criar um Projeto</h3>
+                    <p>Clique em <strong>+ Novo Projeto</strong> na barra lateral para criar um projeto. Cada projeto aponta para uma ou mais pastas de áudio no seu computador.</p>
+                    <ul>
+                        <li><strong>Nome:</strong> identifica o projeto na lista.</li>
+                        <li><strong>Diretório Principal:</strong> pasta raiz dos seus áudios. O sistema escaneia recursivamente todas as subpastas.</li>
+                        <li><strong>Diretórios Adicionais:</strong> pastas extras que também serão escaneadas.</li>
+                    </ul>
+                </div>
+
+                <div class="help-section">
+                    <h3>2. Transcrição em Lote</h3>
+                    <p>Dentro de um projeto, clique em <strong>Escanear Novos Arquivos</strong> para detectar áudios ainda não transcritos. Confirme para iniciar a transcrição automática em lote.</p>
+                    <ul>
+                        <li>Usa o <strong>Modelo Rápido</strong> configurado (padrão: <em>base</em>).</li>
+                        <li>Você acompanha o progresso em tempo real com log de cada arquivo.</li>
+                        <li>É possível parar o processo a qualquer momento.</li>
+                    </ul>
+                </div>
+
+                <div class="help-section">
+                    <h3>3. Re-transcrever em Alta Qualidade</h3>
+                    <p>Clique em qualquer transcrição para ver seus detalhes e depois em <strong>Re-transcrever (Alta Qualidade)</strong>. Usa o <strong>Modelo de Qualidade</strong> (padrão: <em>medium</em>), mais lento, porém mais preciso.</p>
+                </div>
+
+                <div class="help-section">
+                    <h3>4. Upload de Arquivo</h3>
+                    <p>Clique em <strong>Upload de Arquivo</strong> para enviar um áudio avulso. O arquivo é transcrito imediatamente com o modelo rápido.</p>
+                    <p>Formatos suportados: <code>.opus .mp3 .wav .m4a .ogg .webm .mp4a .mpga .aac .flac .wma .mp4 .mkv .avi .mov</code></p>
+                </div>
+
+                <div class="help-section">
+                    <h3>5. Modelos Whisper</h3>
+                    <table class="help-table">
+                        <thead><tr><th>Modelo</th><th>Velocidade</th><th>Qualidade</th><th>VRAM aprox.</th></tr></thead>
+                        <tbody>
+                            <tr><td><strong>tiny</strong></td><td>Muito rápida (~10×)</td><td>Básica</td><td>~1 GB</td></tr>
+                            <tr><td><strong>base</strong></td><td>Rápida (~7×)</td><td>Boa</td><td>~1 GB</td></tr>
+                            <tr><td><strong>small</strong></td><td>Equilibrada (~4×)</td><td>Muito boa</td><td>~2 GB</td></tr>
+                            <tr><td><strong>medium</strong></td><td>Moderada (~2×)</td><td>Excelente</td><td>~5 GB</td></tr>
+                            <tr><td><strong>large</strong></td><td>Lenta (1×)</td><td>Máxima</td><td>~10 GB</td></tr>
+                        </tbody>
+                    </table>
+                    <p style="margin-top: 8px; font-size: 0.875rem; color: var(--gray-600);">A velocidade é relativa ao áudio em tempo real. Em CPU, todos os modelos são significativamente mais lentos.</p>
+                </div>
+
+                <div class="help-section">
+                    <h3>6. Busca e Filtros</h3>
+                    <p>Use a barra de busca para encontrar transcrições por conteúdo. Filtre por status (concluído, erro, pendente), data, tamanho e ordene como preferir.</p>
+                </div>
+
+                <div class="help-section">
+                    <h3>7. Alterar Configuração de Modelos</h3>
+                    <p>Clique no pill de hardware no canto superior direito (ex: <em>GPU: Quadro M4000</em>) para abrir as informações do sistema e alterar os modelos configurados.</p>
+                </div>
+
             </div>
         </div>
     </div>

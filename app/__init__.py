@@ -87,4 +87,4 @@ def _create_default_user():
         user.set_password('admin123')
         db.session.add(user)
         db.session.commit()
-        print("⚠️  Usuário padrão criado: admin / admin123 (ALTERE A SENHA!)")
+        logger.warning("Usuario padrao criado: admin / admin123 (ALTERE A SENHA!)")

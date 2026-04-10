@@ -53,29 +53,13 @@ class HardwareOptimizer:
         
         # Recommendations
         if has_cuda:
-            if gpu_vram < 2:
-                fast = "tiny"
-                quality = "base"
-            elif gpu_vram < 5:
-                fast = "base"
-                quality = "small"
-            elif gpu_vram < 8:
-                fast = "small"
-                quality = "medium"
-            else:
-                fast = "medium"
-                quality = "large"
+            # GPU detectada: base é rápido e leve, small cobre qualidade sem exigir muita VRAM
+            fast = "base"
+            quality = "small"
         else:
-            # CPU fallback
-            if ram < 8:
-                fast = "tiny"
-                quality = "base"
-            elif ram < 16:
-                fast = "base"
-                quality = "small"
-            else:
-                fast = "small"
-                quality = "medium"
+            # Sem GPU: tiny mantém velocidade aceitável em CPU; base como qualidade máxima segura
+            fast = "tiny"
+            quality = "base"
 
         return {
             "device": device,

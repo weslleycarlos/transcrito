@@ -1,10 +1,10 @@
 :root {
-    /* Premium Palette - Vibrant & Modern */
-    --primary: #6366f1;
-    --primary-dark: #4f46e5;
-    --primary-light: #818cf8;
+    /* Premium Palette - Sky Blue */
+    --primary: #0ea5e9;
+    --primary-dark: #0284c7;
+    --primary-light: #38bdf8;
     --secondary: #64748b;
-    --accent: #f43f5e;
+    --accent: #4fc3f7;
     --glass: rgba(255, 255, 255, 0.7);
     --glass-border: rgba(255, 255, 255, 0.3);
     
@@ -116,7 +116,7 @@ html, body {
 .form-input:focus {
     outline: none;
     border-color: var(--primary);
-    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
+    box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.15);
 }
 
 .form-input:disabled {
@@ -234,13 +234,17 @@ html, body {
 }
 
 .brand-text {
-    background: linear-gradient(135deg, var(--primary) 0%, var(--accent) 100%);
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
+    color: var(--gray-900);
+}
+
+.brand-accent {
+    color: #4fc3f7;
 }
 
 .navbar-brand-icon {
-    font-size: 1.75rem;
+    width: 32px;
+    height: 32px;
+    object-fit: contain;
     filter: drop-shadow(0 2px 4px rgba(99, 102, 241, 0.3));
 }
 
@@ -730,6 +734,96 @@ html, body {
 
 .toast-warning {
     background: var(--warning);
+}
+
+/* ── Model option grid ──────────────────────────────────────────────────── */
+.model-option-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+    gap: 8px;
+    margin-top: 8px;
+}
+
+.model-option {
+    border: 2px solid var(--gray-200);
+    border-radius: 8px;
+    padding: 10px 14px;
+    cursor: pointer;
+    transition: border-color 0.15s, background 0.15s;
+    position: relative;
+}
+
+.model-option:hover {
+    border-color: var(--primary);
+    background: var(--gray-50, #f9fafb);
+}
+
+.model-option.selected {
+    border-color: var(--primary);
+    background: #eff6ff;
+}
+
+.model-option-name {
+    font-weight: 600;
+    font-size: 0.9375rem;
+    margin-bottom: 2px;
+}
+
+.model-option-speed {
+    font-size: 0.8125rem;
+    color: var(--gray-500);
+}
+
+.model-option-badge {
+    position: absolute;
+    top: 6px;
+    right: 8px;
+    font-size: 0.6875rem;
+    background: var(--primary);
+    color: #fff;
+    border-radius: 10px;
+    padding: 1px 7px;
+}
+
+/* ── Help modal ─────────────────────────────────────────────────────────── */
+.help-section {
+    margin-bottom: 24px;
+}
+
+.help-section h3 {
+    font-size: 1rem;
+    font-weight: 600;
+    margin-bottom: 8px;
+    color: var(--gray-800, #1f2937);
+}
+
+.help-section p, .help-section li {
+    font-size: 0.9rem;
+    color: var(--gray-600);
+    line-height: 1.65;
+}
+
+.help-section ul {
+    padding-left: 20px;
+    margin-top: 6px;
+}
+
+.help-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.875rem;
+    margin-top: 8px;
+}
+
+.help-table th, .help-table td {
+    padding: 7px 10px;
+    border: 1px solid var(--gray-200);
+    text-align: left;
+}
+
+.help-table th {
+    background: var(--gray-100);
+    font-weight: 600;
 }
 
 @keyframes slideIn {

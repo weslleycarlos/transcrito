@@ -54,29 +54,48 @@ AUDIO_DIR.mkdir(exist_ok=True)
 rec = HardwareOptimizer.recommend_settings()
 
 # tiny = mais rápido | base = rápido | small = equilibrado | medium = qualidade | large = melhor qualidade
-WHISPER_MODEL_FAST = os.environ.get('WHISPER_MODEL_FAST', rec['fast_model'])
+WHISPER_MODEL_FAST = os.environ.get('WHISPER_MODEL_FAST', 'base')
 WHISPER_MODEL_QUALITY = os.environ.get('WHISPER_MODEL_QUALITY', rec['quality_model'])
 WHISPER_DEVICE = os.environ.get('WHISPER_DEVICE', rec['device'])
-SUPPORTED_FORMATS = [".opus", ".mp4a", ".mpga", ".mp3", ".wav", ".m4a", ".ogg", ".webm"]
 
-# Pasta para modelos (dentro do EXE_DIR para persistência)
+# Override com configuração salva pelo usuário (persiste entre reinicializações)
+_config_json = EXE_DIR / "transcrito_config.json"
+if _config_json.exists():
+    try:
+        import json as _json
+        _saved_cfg = _json.loads(_config_json.read_text(encoding='utf-8'))
+        if _saved_cfg.get('model_fast'):
+            WHISPER_MODEL_FAST = _saved_cfg['model_fast']
+        if _saved_cfg.get('model_quality'):
+            WHISPER_MODEL_QUALITY = _saved_cfg['model_quality']
+    except Exception:
+        pass
+SUPPORTED_FORMATS = [".opus", ".mp4a", ".mpga", ".mp3", ".wav", ".m4a", ".ogg", ".webm", ".aac", ".flac", ".wma", ".mp4", ".mkv", ".avi", ".mov"]
+
+# Pasta para modelos (dentro do EXE_DIR para persistencia)
 MODELS_DIR = EXE_DIR / "models"
 MODELS_DIR.mkdir(exist_ok=True)
-os.environ["WHISPER_CACHE_DIR"] = str(MODELS_DIR)
+# Configurar cache para que o whisper baixe modelos na pasta correta
+os.environ["XDG_CACHE_HOME"] = str(MODELS_DIR)
 
 # FFmpeg - Auto-detect ou caminho personalizado
 FFMPEG_PATH = os.environ.get('FFMPEG_PATH', '')
 if not FFMPEG_PATH:
-    # Tentar detectar automaticamente
+    # Tentar detectar automaticamente (ordem de prioridade)
+    _ffmpeg_candidates = [
+        BUNDLE_DIR / "ffmpeg.exe",        # PyInstaller _internal (binaries vao pra ca)
+        EXE_DIR / "ffmpeg.exe",           # Ao lado do .exe
+        EXE_DIR / "ffmpeg" / "bin" / "ffmpeg.exe",
+        Path(r"C:\ffmpeg\bin\ffmpeg.exe"),
+    ]
     detected = shutil.which('ffmpeg')
     if detected:
         FFMPEG_PATH = detected
-    elif os.path.exists(EXE_DIR / "ffmpeg.exe"):
-        FFMPEG_PATH = str(EXE_DIR / "ffmpeg.exe")
-    elif os.path.exists(EXE_DIR / "ffmpeg" / "bin" / "ffmpeg.exe"):
-        FFMPEG_PATH = str(EXE_DIR / "ffmpeg" / "bin" / "ffmpeg.exe")
-    elif os.path.exists(r"C:\ffmpeg\bin\ffmpeg.exe"):
-        FFMPEG_PATH = r"C:\ffmpeg\bin\ffmpeg.exe"
+    else:
+        for candidate in _ffmpeg_candidates:
+            if candidate.exists():
+                FFMPEG_PATH = str(candidate)
+                break
 
 # Upload
 MAX_FILE_SIZE_MB = int(os.environ.get('MAX_FILE_SIZE_MB', 500))

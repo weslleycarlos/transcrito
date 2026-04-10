@@ -1,8 +1,13 @@
 import whisper
+import whisper.audio
 import os
 import torch
+import subprocess
+import threading
+import numpy as np
 from pathlib import Path
-from config import WHISPER_MODEL_FAST, WHISPER_MODEL_QUALITY, FFMPEG_PATH, WHISPER_DEVICE
+import config as _config
+from config import FFMPEG_PATH, WHISPER_DEVICE, MODELS_DIR
 import logging
 
 logging.basicConfig(level=logging.INFO)
@@ -10,10 +15,44 @@ logger = logging.getLogger(__name__)
 
 # Configurar ffmpeg se o caminho existir
 if FFMPEG_PATH and os.path.exists(FFMPEG_PATH):
-    os.environ["PATH"] = os.path.dirname(FFMPEG_PATH) + os.pathsep + os.environ.get("PATH", "")
+    ffmpeg_dir = os.path.dirname(FFMPEG_PATH)
+    if ffmpeg_dir not in os.environ.get("PATH", ""):
+        os.environ["PATH"] = ffmpeg_dir + os.pathsep + os.environ.get("PATH", "")
     logger.info(f"FFmpeg configurado: {FFMPEG_PATH}")
+
+    # Monkey-patch whisper.audio.load_audio para usar caminho absoluto do ffmpeg
+    # O whisper hardcoda "ffmpeg" como comando, que falha em executaveis frozen no Windows
+    _FFMPEG_BIN = FFMPEG_PATH
+    _SAMPLE_RATE = whisper.audio.SAMPLE_RATE
+
+    def _patched_load_audio(file: str, sr: int = _SAMPLE_RATE):
+        cmd = [
+            _FFMPEG_BIN,
+            "-nostdin",
+            "-threads", "0",
+            "-i", file,
+            "-f", "s16le",
+            "-ac", "1",
+            "-acodec", "pcm_s16le",
+            "-ar", str(sr),
+            "-"
+        ]
+        try:
+            out = subprocess.run(cmd, capture_output=True, check=True).stdout
+        except subprocess.CalledProcessError as e:
+            raise RuntimeError(
+                f"Falha ao carregar audio: {e.stderr.decode(errors='replace')}"
+            ) from e
+        return np.frombuffer(out, np.int16).flatten().astype(np.float32) / 32768.0
+
+    whisper.audio.load_audio = _patched_load_audio
+    whisper.load_audio = _patched_load_audio
+    logger.info(f"Whisper monkey-patched para usar ffmpeg em: {_FFMPEG_BIN}")
+
 elif FFMPEG_PATH:
-    logger.warning(f"FFmpeg não encontrado em: {FFMPEG_PATH}")
+    logger.warning(f"FFmpeg nao encontrado em: {FFMPEG_PATH}")
+else:
+    logger.warning("FFmpeg nao detectado. A transcricao de audio pode falhar.")
 
 
 class AudioTranscriber:
@@ -32,16 +71,30 @@ class AudioTranscriber:
 
         if self.device == "cuda":
             try:
-                torch.backends.cudnn.benchmark = True
-                logger.info("cuDNN benchmark habilitado")
+                import sys
+                if getattr(sys, 'frozen', False):
+                    # No build portátil, o cudnn_engines_precompiled DLL é removido para
+                    # reduzir tamanho. Desabilitar cuDNN força PyTorch a usar kernels CUDA
+                    # nativos, que funcionam sem esse DLL e têm desempenho similar para
+                    # o modelo small.
+                    torch.backends.cudnn.enabled = False
+                    logger.info("cuDNN desabilitado (modo portátil) - usando kernels CUDA nativos")
+                else:
+                    torch.backends.cudnn.benchmark = True
+                    logger.info("cuDNN benchmark habilitado")
             except Exception as e:
-                logger.warning(f"Nao foi possivel habilitar cuDNN benchmark: {e}")
+                logger.warning(f"Nao foi possivel configurar cuDNN: {e}")
         
         # Modelos serão carregados sob demanda
         self.model_fast = None
         self.model_quality = None
-        self.model_fast_name = WHISPER_MODEL_FAST
-        self.model_quality_name = WHISPER_MODEL_QUALITY
+        # Lê do módulo config diretamente (não da cópia importada no topo do módulo),
+        # para pegar o valor atualizado pelo save_config antes da criação do singleton.
+        self.model_fast_name = _config.WHISPER_MODEL_FAST
+        self.model_quality_name = _config.WHISPER_MODEL_QUALITY
+        
+        # Lock para serializar inferência GPU (kv_cache não é thread-safe)
+        self._inference_lock = threading.Lock()
         
         # Cache de informações
         self._gpu_info_logged = False
@@ -90,14 +143,20 @@ class AudioTranscriber:
         if high_quality:
             if self.model_quality is None:
                 logger.info(f"Carregando modelo de qualidade: {self.model_quality_name} no {self.device}")
-                self.model_quality = whisper.load_model(self.model_quality_name, device=self.device)
+                self.model_quality = whisper.load_model(
+                    self.model_quality_name, device=self.device,
+                    download_root=str(MODELS_DIR / 'whisper')
+                )
                 logger.info(f"Modelo {self.model_quality_name} carregado com sucesso")
                 self._log_gpu_info()
             return self.model_quality, self.model_quality_name
         else:
             if self.model_fast is None:
                 logger.info(f"Carregando modelo rápido: {self.model_fast_name} no {self.device}")
-                self.model_fast = whisper.load_model(self.model_fast_name, device=self.device)
+                self.model_fast = whisper.load_model(
+                    self.model_fast_name, device=self.device,
+                    download_root=str(MODELS_DIR / 'whisper')
+                )
                 logger.info(f"Modelo {self.model_fast_name} carregado com sucesso")
                 self._log_gpu_info()
             return self.model_fast, self.model_fast_name
@@ -124,11 +183,11 @@ class AudioTranscriber:
             
             logger.info(f"Transcrevendo: {file_path} (modelo={model_name}, device={self.device})")
             
-            # Configurações de transcrição otimizadas
+            # Configurações de transcrição otimizadas para pt-BR
             transcribe_options = {
                 "language": "pt",
                 "task": "transcribe",
-                "fp16": self.device == "cuda",  # Usa FP16 apenas em GPU para melhor performance
+                "fp16": self.device == "cuda",
                 "verbose": False,
             }
             
@@ -146,16 +205,17 @@ class AudioTranscriber:
             else:
                 # Configurações para velocidade
                 transcribe_options.update({
-                    "beam_size": 1,  # Mais rápido
+                    "beam_size": 1,
                     "best_of": 1,
                     "temperature": 0,
                 })
             
-            # Transcrição
-            if audio is not None:
-                result = model.transcribe(audio, **transcribe_options)
-            else:
-                result = model.transcribe(str(file_path), **transcribe_options)
+            # Serializar inferência GPU — kv_cache do whisper não é thread-safe
+            with self._inference_lock:
+                if audio is not None:
+                    result = model.transcribe(audio, **transcribe_options)
+                else:
+                    result = model.transcribe(str(file_path), **transcribe_options)
             
             text = result.get("text", "").strip()
             duration = result.get("duration", 0)
@@ -180,8 +240,17 @@ class AudioTranscriber:
             }
             
         except FileNotFoundError as e:
-            logger.error(f"Arquivo não encontrado: {file_path}")
-            raise
+            error_str = str(e)
+            # Diferenciar entre arquivo de audio nao encontrado e ffmpeg nao encontrado
+            if "ffmpeg" in error_str.lower() or "WinError" in error_str:
+                logger.error(f"FFmpeg nao encontrado ao transcrever {file_path}. Verifique se ffmpeg.exe esta acessivel.")
+                raise RuntimeError(
+                    f"FFmpeg nao encontrado. Coloque ffmpeg.exe na pasta do aplicativo ou instale no sistema. "
+                    f"Erro original: {error_str}"
+                )
+            else:
+                logger.error(f"Arquivo nao encontrado: {file_path}")
+                raise
         
         except torch.cuda.OutOfMemoryError as e:
             logger.error(f"Erro de memória GPU ao transcrever {file_path}")
@@ -251,19 +320,34 @@ class AudioTranscriber:
         return info
 
 
-# Singleton lazy (evita carregar modelos no import)
+# Singleton lazy thread-safe (evita carregar modelos no import)
 _transcriber_instance = None
+_transcriber_lock = threading.Lock()
 
 
 def get_transcriber():
     global _transcriber_instance
     if _transcriber_instance is None:
-        _transcriber_instance = AudioTranscriber()
+        with _transcriber_lock:
+            # Double-check locking
+            if _transcriber_instance is None:
+                _transcriber_instance = AudioTranscriber()
     return _transcriber_instance
 
 
 def transcribe_file_worker(file_path, high_quality=False):
-    """Worker para transcricao em processo separado"""
+    """Worker para transcricao em processo separado (ProcessPoolExecutor).
+    
+    Este worker roda em um processo NOVO no Windows, entao precisamos
+    garantir que o ffmpeg esta no PATH novamente.
+    """
+    # Re-configurar ffmpeg no processo filho
+    from config import FFMPEG_PATH as _ffp
+    if _ffp and os.path.exists(_ffp):
+        ffmpeg_dir = os.path.dirname(_ffp)
+        if ffmpeg_dir not in os.environ.get("PATH", ""):
+            os.environ["PATH"] = ffmpeg_dir + os.pathsep + os.environ.get("PATH", "")
+
     transcriber = get_transcriber()
     return transcriber.transcribe(file_path, high_quality=high_quality)
 
@@ -292,3 +376,9 @@ def get_max_parallel_workers(requested):
         return min(requested, max_by_mem)
     except Exception:
         return min(requested, 2)
+
+
+def is_model_ready():
+    """Retorna True se o modelo rápido já está carregado em memória."""
+    return (_transcriber_instance is not None and
+            _transcriber_instance.model_fast is not None)
